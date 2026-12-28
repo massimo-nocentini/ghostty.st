@@ -1,15 +1,17 @@
 # ghostty.st
 
 A terminal in the Pharo world: [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0 (its C ABI) interprets the
-output of the program, cairo paints it, and a Morphic widget takes the keys and the mouse.
+output of the program, cairo draws the letters, and a Morphic widget takes the keys and the mouse.
 
-For Pharo 15 on a VM with the **GhosttyPlugin**, which holds libghostty-vt, starts the programs and moves the bytes
-(`docs/Ghostty.md` of `massimo-nocentini/pharo-vm`). Tested on Linux x86_64.
+For Pharo 15 on a VM with the **GhosttyPlugin**, which holds libghostty-vt, starts the programs, moves the bytes and paints
+the rows (`docs/Ghostty.md` of `massimo-nocentini/pharo-vm`). Nothing here calls a library by FFI. Tested on Linux x86_64.
 
 ```
 program <- PTY <-> GhosttyPlugin (libghostty-vt) <- GhosttyVTSession: pump, wait for the semaphore
                          |
-                         +-> the rows that changed -> WordArray -> GhosttyVTPainter (cairo) -> GhosttyVTMorph
+                         +-> the rows that changed -> WordArray -> GhosttyVTPainter -> GhosttyPlugin (cairo)
+                                                                                            |
+                                                                       GhosttyVTMorph <- Form
 ```
 
 ## Use
@@ -34,7 +36,8 @@ The VM: `pharo-vm`, configured with `-DFEATURE_PLUGIN_GHOSTTY=ON`. Then
 Metacello new baseline: 'GhosttyVT'; repository: 'tonel:///path/to/ghostty.st/src'; load.
 ```
 
-in an image on that VM, which must find cairo and SDL2. Or with the scripts:
+in an image on that VM, which must find SDL2 and cairo 1.16 or later: the plugin uses the library that `CairoLibrary` finds,
+and without it opening a terminal is a `GhosttyVTError` that says so. Or with the scripts:
 
 ```
 scripts/fetch.sh             # pinned downloads into build/: Pharo 15, and SDL2, cairo... out of the stock VM
@@ -55,15 +58,17 @@ They run the VM in `$VMDIR`, else the one of a `pharo-vm` working copy next to t
 | | |
 |---|---|
 | `src/GhosttyVT-Core` | `GhosttyVTPrimitives` (the plugin's primitives), `GhosttyVTTerminal`, `GhosttyVTPty`, `GhosttyVTSession` |
-| `src/GhosttyVT-Morphic` | `GhosttyVTMorph`, `GhosttyVTPainter`, `GhosttyVTKeyMap` |
-| `src/GhosttyVT-Tests` | terminal, real programs (bash, vim, htop), programs that flood the terminal, widget pixels |
+| `src/GhosttyVT-Morphic` | `GhosttyVTMorph`, `GhosttyVTPainter`, `GhosttyVTFont` (shared by the painters), `GhosttyVTKeyMap` |
+| `src/GhosttyVT-Tests` | terminal, real programs (bash, vim, htop), programs that flood the terminal, pixels, widget |
 
 ## A program that never stops printing
 
 `yes`, `cat /dev/urandom` or worse does not freeze the image. One call of the plugin works for 3 ms and at most one step of
 the terminal more. All sessions pump one after the other, and when they have worked for 3 ms together the image gets as
 long for its other processes, unless it is idle (`GhosttyVTSession class>>#turn:`). Painting rests in the same way
-(`GhosttyVTMorph class>>#paintSoon:`). `GhosttyVTFloodTest` measures it.
+(`GhosttyVTMorph class>>#paintSoon:`), and stops after 8 ms: a screen that takes longer, because it is large or each of its
+cells has colors and accents of its own, is painted in several turns, and only then the next one is begun
+(`GhosttyVTPainter>>#paint:focused:all:`). `GhosttyVTFloodTest` and `GhosttyVTPainterTest` measure it.
 
 The user interrupt (Cmd-.) and errors stop one terminal, not the others: no session holds a lock that another process, such
 as the user interface, waits for (`GhosttyVTSession class>>#uninterrupted:`). While a program floods, the interrupt usually
@@ -75,7 +80,14 @@ that does not answer.
 ## Known limits
 
 - No selection or copy with the mouse, no images, no blinking cursor.
-- One font (DejaVu Sans Mono) without fallback: it has no CJK characters.
+- One font (DejaVu Sans Mono) without fallback: it has no CJK characters. The plugin holds 64 fonts, one for each family and size.
+- A row is painted at once. With hundreds of letters that were never shown before it can take up to 0.1 s, one time.
+- The picture of a window is a Form, 2.8 MB for 120 x 40 cells and 8.1 MB for 200 x 60. Pharo stops to collect all its
+  garbage, 0.2 s for this image, when it has allocated some 40 MB of such objects. So a window that is closed, or outgrows
+  its Form, leaves it to the next one: opening, closing and resizing windows allocates nothing after the first ones. Those
+  still count, and large windows can cause one such stop in a session.
+- In a large world Pharo itself needs long to show anything: 40 to 60 ms from a key to its letter at 1920 x 1200 on the private
+  X server while a terminal of 200 x 60 is flooded, and over 100 ms at 2560 x 1440 (`SIZE` in `scripts/x11/flood-window.sh`).
 - A terminal has 131072 cells at most: in a window that is larger some rows stay empty.
 - A session that is dropped without `close` lives until the VM ends.
 - Each running program takes one of the VM's external semaphores, 256 by default (`Smalltalk vm maxExternalSemaphores:`).

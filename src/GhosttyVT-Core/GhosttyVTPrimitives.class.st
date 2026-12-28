@@ -1,7 +1,7 @@
 "
 The binding of the VM's GhosttyPlugin, on the class side only. `docs/Ghostty.md` of `massimo-nocentini/pharo-vm` is the contract.
 
-Terminals and pseudo-terminals are handles, SmallIntegers that belong to one run of the VM. A primitive that fails signals a `GhosttyVTError`; a negative answer is for the caller to judge (`check:operation:`, `checkSystem:operation:`).
+Terminals, pseudo-terminals and painters are handles, SmallIntegers that belong to one run of the VM. A primitive that fails signals a `GhosttyVTError`; a negative answer is for the caller to judge (`check:operation:`, `checkSystem:operation:`, `checkCairo:operation:`).
 
 `ensureAvailable` signals `GhosttyVTUnavailable` unless the VM has a plugin of my protocol. The test hook `testHook: #pluginMissing` behaves as if it had none, `testHook: nil` undoes it.
 "
@@ -29,6 +29,14 @@ GhosttyVTPrimitives class >> check: result operation: aString [
 		  message: aString , ': ' , (#( 'no memory' 'invalid value' 'out of space' 'no value' )
 				   at: result negated
 				   ifAbsent: [ 'libghostty-vt error ' , result printString ])
+]
+
+{ #category : 'checking' }
+GhosttyVTPrimitives class >> checkCairo: result operation: aString [
+	"result is a cairo_status_t, negated, when it is negative."
+
+	result < 0 ifFalse: [ ^ result ].
+	^ GhosttyVTError signalOperation: aString reason: result message: aString , ': error ' , result negated printString , ' of cairo'
 ]
 
 { #category : 'checking' }
@@ -98,6 +106,14 @@ GhosttyVTPrimitives class >> pluginInfo [
 ]
 
 { #category : 'primitives' }
+GhosttyVTPrimitives class >> primCairoBind: path [
+	"path is a ByteString, of the library to paint with. Answer its version, such as 11806. Reasons: #'not found', #'unsupported operation' when it is older than 1.16"
+
+	<primitive: 'primitiveCairoBind' module: 'GhosttyPlugin' error: ec>
+	^ self failed: 'primitiveCairoBind' code: ec
+]
+
+{ #category : 'primitives' }
 GhosttyVTPrimitives class >> primErrorString: errno [
 	"The system's text for errno"
 
@@ -111,6 +127,22 @@ GhosttyVTPrimitives class >> primInfo [
 
 	<primitive: 'primitiveInfo' module: 'GhosttyPlugin' error: ec>
 	^ nil
+]
+
+{ #category : 'primitives' }
+GhosttyVTPrimitives class >> primPainter: handle bits: bits width: width height: height grid: grid columns: columns rows: rows dirtyRows: dirtyRows count: count clusters: clusters bytes: size cursor: cursor [
+	"0, or a negated cairo_status_t: then some of the rows may be painted, and the painter is of no more use"
+
+	<primitive: 'primitivePainterPaint' module: 'GhosttyPlugin' error: ec>
+	^ self failed: 'primitivePainterPaint' code: ec
+]
+
+{ #category : 'primitives' }
+GhosttyVTPrimitives class >> primPainterNew: family size: size metrics: metrics [
+	"A handle, and in metrics the width, the height and the ascent of a cell; or a negated cairo_status_t. There can be 64."
+
+	<primitive: 'primitivePainterNew' module: 'GhosttyPlugin' error: ec>
+	^ self failed: 'primitivePainterNew' code: ec
 ]
 
 { #category : 'primitives' }

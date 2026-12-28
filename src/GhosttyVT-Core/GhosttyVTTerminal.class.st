@@ -19,7 +19,8 @@ Class {
 		'dirtyRows',
 		'clusterBytes',
 		'clusters',
-		'buffer'
+		'buffer',
+		'frameNumber'
 	],
 	#category : 'GhosttyVT-Core',
 	#package : 'GhosttyVT-Core'
@@ -87,6 +88,25 @@ GhosttyVTTerminal >> clusterAt: cell row: y [
 ]
 
 { #category : 'accessing' }
+GhosttyVTTerminal >> clustersOfRows: aWordArray count: count [
+	"The records of these rows, which ascend, as the plugin's painter wants them."
+
+	| parts size result position |
+	parts := OrderedCollection new.
+	size := 0.
+	1 to: count do: [ :i |
+		(clusters at: (aWordArray at: i) + 1 ifAbsent: [ nil ]) ifNotNil: [ :records |
+			parts add: records.
+			size := size + records size ] ].
+	result := ByteArray new: size.
+	position := 1.
+	parts do: [ :records |
+		result replaceFrom: position to: position + records size - 1 with: records startingAt: 1.
+		position := position + records size ].
+	^ result
+]
+
+{ #category : 'accessing' }
 GhosttyVTTerminal >> codePointAtColumn: x row: y [
 
 	^ grid at: y * columns + x * 4 + 1
@@ -147,7 +167,9 @@ GhosttyVTTerminal >> defaultForeground [
 GhosttyVTTerminal >> dirtyRowsDo: aBlock [
 	"The rows the last #updateFrame changed."
 
-	1 to: (header at: 1) do: [ :index | aBlock value: (dirtyRows at: index) ]
+	| changed |
+	changed := dirtyRows. "another process may give the terminal another size"
+	1 to: ((header at: 1) min: changed size) do: [ :index | aBlock value: (changed at: index) ]
 ]
 
 { #category : 'private' }
@@ -230,6 +252,13 @@ GhosttyVTTerminal >> feed: aByteArray size: size [
 GhosttyVTTerminal >> foregroundAtColumn: x row: y [
 
 	^ grid at: y * columns + x * 4 + 2
+]
+
+{ #category : 'accessing' }
+GhosttyVTTerminal >> frameNumber [
+	"How often #updateFrame was sent. Who keeps a picture of the rows sees by it that another one has taken a frame, with its #dirtyRowsDo:."
+
+	^ frameNumber
 ]
 
 { #category : 'accessing' }
@@ -361,6 +390,7 @@ GhosttyVTTerminal >> setColumns: newColumns rows: newRows cellWidth: width cellH
 	cellHeight := height.
 	header := WordArray new: 32.
 	buffer := ByteArray new: 256.
+	frameNumber := 0.
 	self setGridColumns: newColumns rows: newRows
 ]
 
@@ -453,5 +483,6 @@ GhosttyVTTerminal >> updateFrame [
 		count := self copyFrame ].
 	GhosttyVTPrimitives check: count operation: 'primitiveTerminalFrame'.
 	self splitClusters.
+	frameNumber := frameNumber + 1.
 	^ count
 ]

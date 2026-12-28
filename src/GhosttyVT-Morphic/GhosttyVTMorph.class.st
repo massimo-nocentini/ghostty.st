@@ -7,7 +7,7 @@ A terminal in the Pharo world. Try
 Keys go to the program, with these exceptions: Shift-PageUp and Shift-PageDown scroll back, and Ctrl-Shift-V pastes.
 The size in columns and rows follows the size of the window.
 
-Output is painted in the user interface process, by one terminal after the other: after painting, all of them leave that process alone for as long as it took (#paintSoon:). A terminal whose painting is stuck in a debugger does not hold up the others.
+Output is painted in the user interface process, by one terminal after the other: after painting, all of them leave that process alone for as long as it took (#paintSoon:). A large screen is painted in several such turns. A terminal whose painting is stuck in a debugger does not hold up the others.
 "
 Class {
 	#name : 'GhosttyVTMorph',
@@ -16,15 +16,15 @@ Class {
 		'session',
 		'painter',
 		'focused',
-		'repaint',
-		'form',
 		'heldSince',
 		'titleChanges',
 		'bells',
 		'pressedButton',
 		'ended',
 		'refreshPending',
-		'isPainting'
+		'isPainting',
+		'isOpening',
+		'shownBackground'
 	],
 	#classVars : [
 		'PaintProcess',
@@ -163,7 +163,6 @@ GhosttyVTMorph >> close [
 	"End the program and free the C memory."
 
 	self stopStepping.
-	form := nil.
 	session ifNotNil: [ session close ].
 	isPainting ifFalse: [ self releasePainter ] "else #refresh does it"
 ]
@@ -178,14 +177,16 @@ GhosttyVTMorph >> columnsAndRowsFor: aPoint [
 { #category : 'drawing' }
 GhosttyVTMorph >> drawOn: aCanvas [
 
-	| start |
-	(painter isNil or: [ session isNil or: [ session isCurrent not or: [ form isNil ] ] ]) ifTrue: [
+	| start form picture |
+	(painter isNil or: [ session isNil or: [ session isCurrent not ] ]) ifTrue: [
 		aCanvas fillRectangle: self bounds color: Color black.
 		aCanvas drawString: 'This terminal has ended' at: self topLeft + 8 font: self theme labelFont color: Color gray.
 		^ self ].
 	start := Time microsecondClockValue.
-	aCanvas fillRectangle: self bounds color: self backgroundColor.
-	aCanvas drawImage: form at: self topLeft sourceRect: (0 @ 0 extent: (painter extentFor: session terminal)).
+	form := painter form ifNil: [ ^ aCanvas fillRectangle: self bounds color: self backgroundColor ].
+	picture := self topLeft extent: (painter pictureExtent min: self extent).
+	(self bounds areasOutside: picture) do: [ :margin | aCanvas fillRectangle: margin color: self backgroundColor ].
+	aCanvas drawImage: form at: self topLeft sourceRect: (0 @ 0 extent: picture extent).
 	self class addRestFrom: start "showing takes as long as painting"
 ]
 
@@ -213,12 +214,13 @@ GhosttyVTMorph >> fitTerminal [
 	"Give the terminal as many cells as fit."
 
 	| size terminal |
-	(painter isNil or: [ session isNil or: [ session isCurrent not ] ]) ifTrue: [ ^ self ].
+	(isOpening or: [ painter isNil or: [ session isNil or: [ session isCurrent not ] ] ]) ifTrue: [ ^ self ].
 	terminal := session terminal.
 	size := self columnsAndRowsFor: self extent.
 	size = (terminal columns @ terminal rows) ifTrue: [ ^ self ].
 	session resizeColumns: size x rows: size y cellWidth: painter cellWidth cellHeight: painter cellHeight.
-	self newSurface
+	painter startOver.
+	self refresh
 ]
 
 { #category : 'event handling' }
@@ -284,10 +286,10 @@ GhosttyVTMorph >> initialize [
 
 	super initialize.
 	focused := false.
-	repaint := true.
 	ended := false.
 	refreshPending := false.
 	isPainting := false.
+	isOpening := false.
 	titleChanges := 0.
 	bells := 0
 ]
@@ -297,7 +299,9 @@ GhosttyVTMorph >> intoWorld: aWorld [
 	"Also when a minimized window is restored: it takes its panes out of the world and puts them back."
 
 	super intoWorld: aWorld.
-	aWorld ifNotNil: [ self takeFocusLater ]
+	aWorld ifNotNil: [
+		self takeFocusLater.
+		self requestRefresh ]
 ]
 
 { #category : 'events - private' }
@@ -377,15 +381,6 @@ GhosttyVTMorph >> mouseWheel: anEvent [
 	self scrollBy: (anEvent isUp ifTrue: [ -3 ] ifFalse: [ 3 ])
 ]
 
-{ #category : 'private' }
-GhosttyVTMorph >> newSurface [
-
-	painter setSurfaceExtent: (painter extentFor: session terminal).
-	form := painter form.
-	repaint := true.
-	self refresh
-]
-
 { #category : 'accessing' }
 GhosttyVTMorph >> openInWindow [
 
@@ -394,23 +389,33 @@ GhosttyVTMorph >> openInWindow [
 	window addMorph: self fullFrame: LayoutFrame identity.
 	window announcer when: WindowClosed do: [ :announcement | self close ] for: self.
 	window announcer when: WindowActivated do: [ :announcement | self takeFocusLater ] for: self.
-	"the panes get their size from the window: leave room for its borders and title"
+	"The panes get their size from the window: leave room for its borders and title. The terminal keeps its size meanwhile: a program that begins may not learn of a smaller one, and it would cut off what the program printed."
+	isOpening := true.
+	[
 	window openInWorld.
 	window extent: self preferredExtent + (window extent - self extent).
+	window fullBounds ] ensure: [ isOpening := false ].
+	self fitTerminal.
 	self takeKeyboardFocus.
 	^ self
 ]
 
 { #category : 'stepping' }
 GhosttyVTMorph >> paintChangesOf: terminal [
+	"A frame that takes several turns is finished before the next one, so that all of the window is painted however fast the program prints."
 
-	| area |
-	(self shouldWait: terminal) ifTrue: [ ^ self ].
-	session updateFrame.
-	session isCurrent ifFalse: [ ^ self ]. "closed by another process"
-	area := painter paint: terminal focused: focused all: repaint.
-	repaint := false.
+	| area goesOn |
+	goesOn := painter hasRowsLeft.
+	goesOn ifFalse: [
+		(self shouldWait: terminal) ifTrue: [ ^ self ].
+		session updateFrame.
+		session isCurrent ifFalse: [ ^ self ] ]. "closed by another process"
+	area := painter paint: terminal focused: focused all: false.
 	area ifNotNil: [ self invalidRect: (area translateBy: self topLeft) ].
+	terminal defaultBackground = shownBackground ifFalse: [ "the margins have it too"
+		shownBackground := terminal defaultBackground.
+		self changed ].
+	(goesOn or: [ painter hasRowsLeft ]) ifTrue: [ self requestRefresh ]. "for the rest, or for the next frame"
 	session isCurrent ifTrue: [ self showEffectsOf: terminal ]
 ]
 
@@ -438,7 +443,8 @@ GhosttyVTMorph >> refresh [
 
 	(painter isNil or: [ session isNil or: [ session isCurrent not or: [ isPainting ] ] ]) ifTrue: [ ^ self ].
 	isPainting := true. "no other process runs between the test and this"
-	[ self paintChangesOf: session terminal ] ensure: [
+	[ [ self paintChangesOf: session terminal ] ifCurtailed: [ "by an error or by closing the debugger of a user interrupt, after some rows were painted and before they are shown"
+		self changed ] ] ensure: [
 		isPainting := false.
 		session isCurrent ifFalse: [ self releasePainter ] ]
 ]
@@ -484,7 +490,7 @@ GhosttyVTMorph >> run: aCollection columns: columns rows: rows fontName: aString
 		           rows: size y
 		           cellWidth: painter cellWidth
 		           cellHeight: painter cellHeight.
-	self newSurface.
+	self refresh.
 	super extent: (painter extentFor: session terminal).
 	session onOutput: [ self requestRefresh ] ] ifCurtailed: [ self close ]
 ]

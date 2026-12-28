@@ -2,7 +2,7 @@
 | out bad |
 out := Stdio stdout. bad := 0.
 out << Smalltalk vm version; lf.
-{ GhosttyVTTerminalTest. GhosttyVTSessionTest. GhosttyVTMorphTest. GhosttyVTFloodTest } do: [ :class |
+{ GhosttyVTTerminalTest. GhosttyVTSessionTest. GhosttyVTPainterTest. GhosttyVTMorphTest. GhosttyVTFloodTest } do: [ :class |
 	class testSelectors asSortedCollection do: [ :selector | | result ms |
 		ms := [ result := (class selector: selector) run ] timeToRun asMilliSeconds.
 		out << (result hasPassed ifTrue: [ 'ok    ' ] ifFalse: [ bad := bad + 1. 'FAIL  ' ]); << class name; << ' '; << selector; << ' '; << ms printString; << ' ms'; lf.

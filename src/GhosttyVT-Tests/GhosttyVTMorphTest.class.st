@@ -24,6 +24,20 @@ GhosttyVTMorphTest >> colorsInCellColumn: x row: y [
 ]
 
 { #category : 'private' }
+GhosttyVTMorphTest >> inTheWorld: aBlock [
+	"In the user interface process, where nothing else paints meanwhile."
+
+	| done error |
+	done := false.
+	self currentWorld defer: [
+		[ aBlock on: Exception do: [ :each |
+			error := each freeze.
+			each return ] ] ensure: [ done := true ] ].
+	self waitFor: [ done ].
+	error ifNotNil: [ error signal ]
+]
+
+{ #category : 'private' }
 GhosttyVTMorphTest >> key: scanCode value: keyValue buttons: buttons [
 
 	| event |
@@ -41,6 +55,34 @@ GhosttyVTMorphTest >> key: scanCode value: keyValue buttons: buttons [
 ]
 
 { #category : 'private' }
+GhosttyVTMorphTest >> openInWorldOfItsOwn [
+	"Answer a block that draws the damage of a world of our own and checks the terminal in it: what stands there is the picture, and the background around it. The image may run without a display."
+
+	| world canvas |
+	world := WorldMorph new
+		         extent: 700 @ 500;
+		         color: Color red;
+		         borderWidth: 0;
+		         yourself.
+	world worldState resetDamageRecorder.
+	canvas := (Form extent: world extent depth: 32) getCanvas.
+	morph position: 21 @ 13.
+	world addMorph: morph.
+	world changed.
+	^ [
+	  | expected |
+	  morph refresh.
+	  [ morph painter hasRowsLeft ] whileTrue: [ morph refresh ].
+	  world worldState drawWorld: world submorphs: world submorphs invalidAreasOn: canvas.
+	  expected := Form extent: canvas extent depth: 32.
+	  expected
+		  fillColor: Color red;
+		  fill: morph bounds fillColor: morph backgroundColor.
+	  expected getCanvas clipBy: morph bounds during: [ :clipped | clipped drawImage: morph painter picture at: morph topLeft ].
+	  self assert: canvas form bits = expected bits ]
+]
+
+{ #category : 'private' }
 GhosttyVTMorphTest >> openEcho [
 	"In a window, without its steps: only what the session asks for is painted."
 
@@ -49,6 +91,20 @@ GhosttyVTMorphTest >> openEcho [
 		morph openInWindow.
 		morph stopStepping ].
 	self waitFor: [ morph isInWorld ]
+]
+
+{ #category : 'private' }
+GhosttyVTMorphTest >> openLarge [
+	"In a window, without its steps, and with more cells than are painted in one turn. The program lives longer than a test waits: its end asks for a refresh, too."
+
+	self run: 'read x; bash -c ''for i in {1..40000}; do printf "\033[38;5;%dmx" $((i&255)); done''; read x; printf "\033[Hend"; sleep 20'.
+	self inTheWorld: [
+		morph openInWindow.
+		morph stopStepping.
+		morph window extent: 3300 @ 1800 ].
+	self waitFor: [ morph session terminal columns > 390 ]. "the window gives its panes their size later"
+	morph session type: String cr.
+	self waitFor: [ (morph session terminal lineAt: 90) trimBoth isNotEmpty ]
 ]
 
 { #category : 'private' }
@@ -80,7 +136,8 @@ GhosttyVTMorphTest >> tearDown [
 		morph window ifNotNil: [ :window | self currentWorld defer: [ window delete ] ].
 		morph close ].
 	stopped ifNotNil: [ stopped terminate ].
-	super tearDown
+	super tearDown.
+	Smalltalk garbageCollect. "or it comes during the floods of GhosttyVTFloodTest, and counts as their gap"
 ]
 
 { #category : 'tests' }
@@ -92,6 +149,24 @@ GhosttyVTMorphTest >> testBackgroundPixels [
 	"the letter: pure red somewhere, antialiased edges, no green"
 	self assert: ((self colorsInCellColumn: 2 row: 0) includes: 16rFF0000).
 	self assert: ((self colorsInCellColumn: 2 row: 0) allSatisfy: [ :rgb | (rgb bitAnd: 16rFFFF) = 0 ])
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testClosedWhileItIsPainted [
+	"By another process. The painter goes when the painting ends, not under it."
+
+	| painter closed |
+	self run: 'sleep 5'.
+	morph releasePainter.
+	painter := GhosttyVTInterruptedPainter interruption: [ :call |
+		           morph close.
+		           self assert: painter form notNil.
+		           closed := true ].
+	morph instVarNamed: 'painter' put: painter.
+	morph refresh.
+	self assert: closed.
+	self assert: morph painter isNil.
+	self assert: painter form isNil
 ]
 
 { #category : 'tests' }
@@ -148,6 +223,71 @@ GhosttyVTMorphTest >> testCursorLeavesNoTrace [
 ]
 
 { #category : 'tests' }
+GhosttyVTMorphTest >> testClosedBetweenTheTurns [
+
+	| live |
+	self openLarge.
+	live := GhosttyVTPrimitives primInfo last at: 1.
+	self inTheWorld: [
+		morph painter paint: morph session terminal focused: false all: true.
+		self assert: morph painter hasRowsLeft.
+		morph window delete ].
+	self waitFor: [ (GhosttyVTPrimitives primInfo last at: 1) = (live - 1) ].
+	self assert: morph painter isNil.
+	morph refresh
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testDrawingRests [
+	"To show a picture takes as long as to paint it."
+
+	self run: 'sleep 5'.
+	self inTheWorld: [
+		| form start |
+		form := Form extent: 400 @ 200 depth: 32.
+		GhosttyVTMorph addRestFrom: Time microsecondClockValue.
+		start := GhosttyVTMorph classVarNamed: 'RestEnd'.
+		morph fullDrawOn: form getCanvas.
+		self assert: (GhosttyVTMorph classVarNamed: 'RestEnd') > start ]
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testEachChangeIsShown [
+	"In the world, and not only in the painter's form."
+
+	| check next cell |
+	self run: 'read x; printf "one\r\ntwo"; read x; printf "\033]11;#203040\a"; read x; printf "\033]10;#80ff80\a\033[?5h"; read x; printf "\033[?5l\033]110\a\033]111\a"; read x; printf "\033[44m\033[2J"; sleep 5'.
+	cell := morph painter cellWidth @ morph painter cellHeight.
+	self inTheWorld: [
+		check := self openInWorldOfItsOwn.
+		check value ].
+	next := [
+	        | number |
+	        number := morph session bytesRead.
+	        morph session type: String cr.
+	        "the echo, and what is printed after it"
+	        self waitFor: [ morph session bytesRead > (number + 2) ].
+	        self inTheWorld: check ].
+	next value.
+	self assert: ((morph session terminal lineAt: 1) beginsWith: 'one').
+	"margins at the right and the bottom"
+	{ 50 @ 12. 60 @ 20. 30 @ 8. 45 @ 9 } do: [ :size |
+		self inTheWorld: [
+			morph extent: size * cell + (5 @ 9).
+			check value.
+			self assert: morph session terminal columns @ morph session terminal rows equals: size ] ].
+	"the default colors, alone, together and exchanged"
+	#( 16r203040 16r80FF80 0 ) do: [ :background |
+		next value.
+		self assert: morph session terminal defaultBackground equals: background ].
+	next value.
+	self assert: (self colorsInCellColumn: 9 row: 5) asSet size equals: 1.
+	self inTheWorld: [
+		morph extent: 20 @ 5 * cell + (3 @ 3).
+		check value ]
+]
+
+{ #category : 'tests' }
 GhosttyVTMorphTest >> testExtentResizesTheProgram [
 
 	self run: 'echo up; read x; stty size; sleep 5'.
@@ -179,6 +319,89 @@ GhosttyVTMorphTest >> testHugeWindow [
 	morph extent: painter cellWidth * 1000 @ (painter cellHeight * 1000).
 	morph session type: String cr.
 	self waitForText: (GhosttyVTPrimitives maximumCells // 1000) printString , ' 1000'
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testLargeWindowIsPaintedToItsEnd [
+	"In several turns, also when the size changes between two of them."
+
+	| columns |
+	self openLarge.
+	self waitUntilPainted.
+	columns := morph session terminal columns.
+	self inTheWorld: [
+		morph painter paint: morph session terminal focused: false all: true.
+		self assert: morph painter hasRowsLeft.
+		morph window extent: morph window extent - (60 @ 60) ].
+	self waitFor: [ morph session terminal columns < columns ].
+	self waitUntilPainted.
+	morph session type: String cr.
+	self waitFor: [ (morph session terminal lineAt: 0) beginsWith: 'end' ].
+	self waitUntilPainted
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testNoGarbageOfForms [
+	"The pixels of each window are megabytes in old space. Dropping them made the image stop for a full collection each ten windows or so."
+
+	| used collections size |
+	used := [ (Smalltalk vm parameterAt: 1) - (Smalltalk vm parameterAt: 54) ].
+	Smalltalk garbageCollect.
+	size := used value.
+	collections := Smalltalk vm fullGCCount.
+	20 timesRepeat: [
+		self inTheWorld: [ morph := GhosttyVTMorph run: #( '/bin/sleep' '5' ) columns: 80 rows: 24.
+			morph openInWindow; refresh.
+			morph window delete ].
+		morph close ].
+	self inTheWorld: [ morph := (GhosttyVTMorph run: #( '/bin/sleep' '5' ) columns: 80 rows: 24) openInWindow ].
+	(0 to: 60) do: [ :i |
+		| step |
+		step := (i \\ 30 - 15) abs.
+		self inTheWorld: [
+			morph window extent: 60 + (4 * step) * morph painter cellWidth @ (18 + step * morph painter cellHeight) + (morph window extent - morph extent).
+			morph window fullBounds.
+			morph refresh ] ].
+	size := used value - size.
+	self assert: Smalltalk vm fullGCCount equals: collections.
+	self assert: size < 16000000 description: 'Old space has grown by ' , size printString
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testOpeningKeepsTheScreen [
+	"The panes are small while the window opens. A program that begins in that moment, as vim did, may never learn that the terminal had another size, and what a smaller one cut off was missing."
+
+	morph := GhosttyVTMorph run: #( '/bin/sh' '-c' 'printf "\033[?1049h\033[Hfirst\033[24;74Hthe end"; sleep 5' ) columns: 80 rows: 24.
+	self waitForText: 'the end'.
+	self inTheWorld: [ morph openInWindow ].
+	self waitUntilPainted.
+	(Delay forMilliseconds: 100) wait.
+	self assert: morph session terminal columns @ morph session terminal rows equals: 80 @ 24.
+	self assert: ((morph session terminal lineAt: 0) beginsWith: 'first').
+	self assert: ((morph session terminal lineAt: 23) endsWith: 'the end')
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testOutputDuringAPicture [
+	"A picture that is begun is finished first, or a flood would never let the last rows be painted. What comes meanwhile is painted next, though nobody asks once more."
+
+	self openLarge.
+	self waitUntilPainted.
+	self inTheWorld: [
+		| number bytes |
+		morph painter paint: morph session terminal focused: false all: true.
+		self assert: morph painter hasRowsLeft.
+		number := morph session terminal frameNumber.
+		bytes := morph session bytesRead.
+		morph session type: String cr.
+		[ morph session bytesRead > (bytes + 2) ] whileFalse: [ (Delay forMilliseconds: 5) wait ].
+		"the request of the output is used up by the picture"
+		[ morph painter hasRowsLeft ] whileTrue: [
+			self deny: (GhosttyVTMorph classVarNamed: 'PaintQueue') isEmpty.
+			GhosttyVTMorph paintNext ].
+		self assert: morph session terminal frameNumber equals: number ].
+	self waitFor: [ (morph session terminal lineAt: 0) beginsWith: 'end' ].
+	self waitUntilPainted
 ]
 
 { #category : 'tests' }
@@ -228,6 +451,40 @@ GhosttyVTMorphTest >> testPlainKeyWaitsForItsText [
 ]
 
 { #category : 'tests' }
+GhosttyVTMorphTest >> testResizedDuringAPicture [
+	"The rest of the old picture is not painted: there is nothing to paint before the next frame."
+
+	self openLarge.
+	self waitUntilPainted.
+	self inTheWorld: [
+		| number |
+		morph painter paint: morph session terminal focused: false all: true.
+		self assert: morph painter hasRowsLeft.
+		number := morph session terminal frameNumber.
+		morph extent: morph extent - (60 @ 60).
+		self assert: morph session terminal frameNumber equals: number + 1 ]
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testStoppedPaintingIsShown [
+	"The user interrupt finds the process after some rows were painted, and the program prints nothing more."
+
+	self run: 'sleep 5'.
+	self inTheWorld: [
+		| check process |
+		check := self openInWorldOfItsOwn.
+		morph extent: 200 @ 60 * (morph painter cellWidth @ morph painter cellHeight).
+		check value.
+		morph session terminal feed: Character escape asString , '[41m' , Character escape asString , '[2J'.
+		morph releasePainter.
+		morph instVarNamed: 'painter' put: (GhosttyVTInterruptedPainter interruption: [ :call | call = 2 ifTrue: [ Processor activeProcess suspend ] ]).
+		process := [ [ morph refresh. morph painter hasRowsLeft ] whileTrue ] forkAt: Processor activePriority + 1.
+		self assert: process isSuspended.
+		process terminate.
+		check value ]
+]
+
+{ #category : 'tests' }
 GhosttyVTMorphTest >> testStuckPaintingStopsNoOther [
 
 	Processor activeProcess == MorphicUIManager uiProcess ifTrue: [ ^ self skip ].
@@ -262,4 +519,22 @@ GhosttyVTMorphTest >> waitFor: aBlock [
 GhosttyVTMorphTest >> waitForText: aString [
 
 	self waitFor: [ self screen includesSubstring: aString ]
+]
+
+{ #category : 'private' }
+GhosttyVTMorphTest >> waitUntilPainted [
+	"All of the last frame, as a painter does that starts with it."
+
+	| other |
+	other := GhosttyVTPainter fontName: GhosttyVTPainter defaultFontName size: 14.
+	[
+	self waitFor: [
+		| isSame |
+		self inTheWorld: [
+			isSame := morph painter hasRowsLeft not.
+			isSame ifTrue: [
+				other paint: morph session terminal focused: (morph instVarNamed: 'focused') all: true.
+				[ other hasRowsLeft ] whileTrue: [ other paint: morph session terminal focused: (morph instVarNamed: 'focused') all: false ].
+				isSame := other picture bits = morph painter picture bits ] ].
+		isSame ] ] ensure: [ other release ]
 ]

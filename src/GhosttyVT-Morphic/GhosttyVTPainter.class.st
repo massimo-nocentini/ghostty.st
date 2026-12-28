@@ -1,26 +1,41 @@
 "
-Paints the rows of a GhosttyVTTerminal on a Cairo surface with a monospaced font.
+Paints the rows of a GhosttyVTTerminal into a Form, through the GhosttyPlugin, which draws with cairo.
 
-It calls cairo directly rather than through the Athens canvas, one text call per run of cells that look the same. The surface keeps its content, so only the rows that changed are painted again.
+The Form keeps its content, so only the rows that changed are painted again. #paint:focused:all: stops after some milliseconds, whatever is on the screen, so that a large one does not hold the user interface process. While #hasRowsLeft, send it again.
+
+    painter := GhosttyVTPainter fontName: 'DejaVu Sans Mono' size: 14.
+    terminal updateFrame.
+    [ painter paint: terminal focused: true all: false. painter hasRowsLeft ] whileTrue.
+    painter picture
 "
 Class {
 	#name : 'GhosttyVTPainter',
 	#superclass : 'Object',
 	#instVars : [
-		'fontName',
-		'fontSize',
-		'surface',
-		'context',
-		'cellWidth',
-		'cellHeight',
-		'ascent',
-		'faceStyle',
-		'cursorBox',
+		'font',
+		'form',
+		'pictureExtent',
+		'frameNumber',
+		'rowsLeft',
+		'countLeft',
+		'nextRow',
+		'cursor',
+		'isBroken',
 		'imageSession'
+	],
+	#classVars : [
+		'Spares'
 	],
 	#category : 'GhosttyVT-Morphic',
 	#package : 'GhosttyVT-Morphic'
 }
+
+{ #category : 'private' }
+GhosttyVTPainter class >> cellsAtOnce [
+	"What one call of the plugin paints, but at least a row. It takes about 0.5 ms, and 5 when each cell holds many accents."
+
+	^ 960
+]
 
 { #category : 'accessing' }
 GhosttyVTPainter class >> defaultFontName [
@@ -28,338 +43,266 @@ GhosttyVTPainter class >> defaultFontName [
 	^ 'DejaVu Sans Mono'
 ]
 
-{ #category : 'private' }
-GhosttyVTPainter class >> ensureFontConfiguration [
-	"The fontconfig that comes with the VM does not know where the system keeps its configuration, and finds no font without it."
-
-	| file |
-	file := '/etc/fonts/fonts.conf'.
-	((OSEnvironment current includesKey: 'FONTCONFIG_FILE') or: [ file asFileReference exists not ]) ifFalse: [
-		OSEnvironment current at: 'FONTCONFIG_FILE' put: file ]
-]
-
 { #category : 'instance creation' }
 GhosttyVTPainter class >> fontName: aString size: aNumber [
 
-	self ensureFontConfiguration.
 	^ self new setFontName: aString size: aNumber
+]
+
+{ #category : 'private' }
+GhosttyVTPainter class >> formThatHolds: extent [
+	"One that another painter has left, or a new one. In steps of 240 pixels, because the corner of a window is dragged in many small ones."
+
+	| spare bits |
+	GhosttyVTSession uninterrupted: [
+		Spares := Spares select: [ :each | (each value at: 1) notNil ].
+		spare := (Spares select: [ :each | extent <= each key and: [ (self is: each key muchLargerThan: extent) not ] ]) detectMin: [ :each | each key x * each key y ].
+		spare ifNotNil: [
+			Spares remove: spare.
+			bits := spare value at: 1 ] ].
+	^ bits
+		  ifNil: [ Form extent: (extent roundUpTo: 240) depth: 32 ]
+		  ifNotNil: [ Form extent: spare key depth: 32 bits: bits ]
+]
+
+{ #category : 'class initialization' }
+GhosttyVTPainter class >> initialize [
+
+	Spares := OrderedCollection new
+]
+
+{ #category : 'private' }
+GhosttyVTPainter class >> is: anExtent muchLargerThan: another [
+
+	^ anExtent x * anExtent y > (4 * another x * another y)
+]
+
+{ #category : 'private' }
+GhosttyVTPainter class >> leaveForm: aForm [
+	"The pixels are megabytes in old space, and what is dropped there stays until the image stops for some 0.2 s to collect all its garbage, which comes the sooner the more is dropped. So the next painter takes them again. The list is weak: it keeps nothing from the collector."
+
+	aForm unhibernate.
+	GhosttyVTSession uninterrupted: [
+		Spares addFirst: aForm extent -> (WeakArray with: aForm bits).
+		Spares size > 8 ifTrue: [ Spares removeLast ] ]
+]
+
+{ #category : 'private' }
+GhosttyVTPainter class >> turnMicroseconds [
+	"After this time no other call is made. A window of 120 x 40 is usually painted in a third of it."
+
+	^ 8000
 ]
 
 { #category : 'accessing' }
 GhosttyVTPainter >> cellHeight [
 
-	^ cellHeight
+	^ font cellHeight
 ]
 
 { #category : 'accessing' }
 GhosttyVTPainter >> cellWidth [
 
-	^ cellWidth
+	^ font cellWidth
 ]
 
-{ #category : 'cairo' }
-GhosttyVTPainter >> create: aSurface [
+{ #category : 'private' }
+GhosttyVTPainter >> cursorOf: terminal focused: focused [
+	"As primitivePainterPaint wants it: column, row, look (0 when hidden, 1 to 4 for bar, block, underline and hollow) and color."
 
-	^ self ffiCall: #( void* cairo_create ( void* aSurface ) )
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> destroy: cr [
-
-	^ self ffiCall: #( void cairo_destroy ( void* cr ) )
-]
-
-{ #category : 'drawing' }
-GhosttyVTPainter >> drawBackgroundOf: terminal row: y [
-	"One rectangle per run of cells with the same background."
-
-	| x columns |
-	columns := terminal columns.
-	x := 0.
-	[ x < columns ] whileTrue: [
-		| start color |
-		start := x.
-		color := terminal backgroundAtColumn: x row: y.
-		[ (x := x + 1) < columns and: [ (terminal backgroundAtColumn: x row: y) = color ] ] whileTrue.
-		self setColor: color.
-		self fillX: start * cellWidth y: y * cellHeight width: x - start * cellWidth height: cellHeight ]
-]
-
-{ #category : 'drawing' }
-GhosttyVTPainter >> drawCursorOf: terminal focused: focused [
-
-	| x y style color width top |
-	x := terminal cursorColumn.
-	y := terminal cursorRow.
-	color := terminal cursorColor.
-	width := ((terminal attributesAtColumn: x row: y) bitAnd: 16r30000) = 16r10000
-		         ifTrue: [ 2 * cellWidth ]
-		         ifFalse: [ cellWidth ].
-	top := y * cellHeight.
-	style := focused ifTrue: [ terminal cursorStyle ] ifFalse: [ #hollow ].
-	self setColor: color.
-	style = #bar ifTrue: [ ^ self fillX: x * cellWidth y: top width: 2 height: cellHeight ].
-	style = #underline ifTrue: [ ^ self fillX: x * cellWidth y: top + cellHeight - 2 width: width height: 2 ].
-	style = #hollow ifTrue: [
-		self setLineWidth: context to: 1.0.
-		self rectangle: context x: x * cellWidth + 0.5 y: top + 0.5 width: width - 1.0 height: cellHeight - 1.0.
-		^ self stroke: context ].
-	self fillX: x * cellWidth y: top width: width height: cellHeight.
-	self
-		drawText: (terminal textAtColumn: x row: y)
-		x: x
-		y: y
-		cells: 1
-		color: (terminal backgroundAtColumn: x row: y)
-		attributes: (terminal attributesAtColumn: x row: y)
-]
-
-{ #category : 'drawing' }
-GhosttyVTPainter >> drawRow: y of: terminal [
-
-	| x columns |
-	self drawBackgroundOf: terminal row: y.
-	columns := terminal columns.
-	x := 0.
-	[ x < columns ] whileTrue: [ x := self drawRunOf: terminal column: x row: y ]
-]
-
-{ #category : 'drawing' }
-GhosttyVTPainter >> drawRunOf: terminal column: start row: y [
-	"Draw the longest run of plain ASCII cells that look the same, or one cell of anything else, at its own place. Answer the column after it."
-
-	| x columns attributes color codePoint run blank |
-	columns := terminal columns.
-	attributes := terminal attributesAtColumn: start row: y.
-	color := terminal foregroundAtColumn: start row: y.
-	codePoint := terminal codePointAtColumn: start row: y.
-	blank := codePoint = 0 or: [ codePoint = 32 ].
-	(blank and: [ (attributes bitAnd: 16r7C0) = 0 ]) ifTrue: [ ^ start + 1 ].
-	(codePoint > 126 or: [ (attributes bitAnd: 16r100000) ~= 0 ]) ifTrue: [
-		self drawText: (terminal textAtColumn: start row: y) x: start y: y cells: 1 color: color attributes: attributes.
-		^ start + 1 ].
-	run := WriteStream on: (String new: 80).
-	x := start.
-	[
-	run nextPut: (codePoint = 0 ifTrue: [ Character space ] ifFalse: [ Character value: codePoint ]).
-	x := x + 1.
-	x < columns and: [
-		codePoint := terminal codePointAtColumn: x row: y.
-		codePoint <= 126 and: [
-			(terminal attributesAtColumn: x row: y) = attributes and: [
-				(terminal foregroundAtColumn: x row: y) = color ] ] ] ] whileTrue.
-	self drawText: run contents x: start y: y cells: x - start color: color attributes: attributes.
-	^ x
-]
-
-{ #category : 'drawing' }
-GhosttyVTPainter >> drawText: aString x: x y: y cells: count color: color attributes: attributes [
-
-	| left top width |
-	left := x * cellWidth.
-	top := y * cellHeight.
-	self setColor: color.
-	self setFace: (attributes bitAnd: 3).
-	self moveTo: context x: left asFloat y: (top + ascent) asFloat.
-	self showText: context string: aString utf8Encoded , #[ 0 ].
-	(attributes bitAnd: 16r7C0) = 0 ifTrue: [ ^ self ].
-	width := count * cellWidth.
-	(attributes bitAnd: 16r700) = 0 ifFalse: [ self fillX: left y: top + ascent + 1 width: width height: 1 ].
-	(attributes bitAnd: 16r40) = 0 ifFalse: [ self fillX: left y: top + (ascent * 2 // 3) width: width height: 1 ].
-	(attributes bitAnd: 16r80) = 0 ifFalse: [ self fillX: left y: top width: width height: 1 ]
+	terminal isCursorVisible ifFalse: [ ^ WordArray new: 4 ].
+	^ WordArray
+		  with: terminal cursorColumn
+		  with: terminal cursorRow
+		  with: (focused ifTrue: [ #( bar block underline hollow ) indexOf: terminal cursorStyle ] ifFalse: [ 4 ])
+		  with: terminal cursorColor
 ]
 
 { #category : 'accessing' }
 GhosttyVTPainter >> extentFor: terminal [
 
-	^ terminal columns * cellWidth @ (terminal rows * cellHeight)
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> ffiLibrary [
-
-	^ CairoLibrary uniqueInstance
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> fill: cr [
-
-	^ self ffiCall: #( void cairo_fill ( void* cr ) )
-]
-
-{ #category : 'drawing' }
-GhosttyVTPainter >> fillX: x y: y width: width height: height [
-
-	self rectangle: context x: x asFloat y: y asFloat width: width asFloat height: height asFloat.
-	self fill: context
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> fontExtents: cr into: aByteArray [
-
-	^ self ffiCall: #( void cairo_font_extents ( void* cr , void* aByteArray ) )
+	^ terminal columns * self cellWidth @ (terminal rows * self cellHeight)
 ]
 
 { #category : 'accessing' }
 GhosttyVTPainter >> form [
-	"A Form on the surface's own pixels."
+	"With all that was painted, at its top left: see #pictureExtent. It may be larger. nil before that."
 
-	^ surface asForm
+	^ form
+]
+
+{ #category : 'testing' }
+GhosttyVTPainter >> hasRowsLeft [
+	"True when #paint:focused:all: has stopped before the end."
+
+	^ countLeft > 0
+]
+
+{ #category : 'initialization' }
+GhosttyVTPainter >> initialize [
+
+	super initialize.
+	countLeft := 0.
+	isBroken := false
 ]
 
 { #category : 'private' }
-GhosttyVTPainter >> measure [
-	"cairo hints the metrics of image surfaces, so the advance is a whole number of pixels and long runs stay on the grid."
+GhosttyVTPainter >> leaveAllRowsOf: terminal [
 
-	| extents |
-	extents := ByteArray new: 48.
-	self setFace: 0.
-	self fontExtents: context into: extents.
-	ascent := (extents doubleAt: 1) ceiling.
-	cellHeight := ascent + (extents doubleAt: 9) ceiling.
-	self textExtents: context string: 'M' utf8Encoded , #[ 0 ] into: extents.
-	cellWidth := (extents doubleAt: 33) ceiling
+	rowsLeft := ByteArray new: terminal rows withAll: 1.
+	nextRow := 0.
+	countLeft := terminal rows
 ]
 
-{ #category : 'cairo' }
-GhosttyVTPainter >> moveTo: cr x: x y: y [
+{ #category : 'private' }
+GhosttyVTPainter >> leaveRow: y [
 
-	^ self ffiCall: #( void cairo_move_to ( void* cr , double x , double y ) )
+	(rowsLeft at: y + 1 ifAbsent: [ 1 ]) = 1 ifTrue: [ ^ self ].
+	rowsLeft at: y + 1 put: 1.
+	countLeft := countLeft + 1
 ]
 
-{ #category : 'drawing' }
+{ #category : 'private' }
+GhosttyVTPainter >> makeFormFor: terminal [
+	"When the picture has another size, or the image was started again. The form keeps what it shows until its rows are painted. It stays while the picture fits, unless that has become much smaller."
+
+	| extent shown |
+	extent := self extentFor: terminal.
+	(pictureExtent = extent and: [ imageSession == Smalltalk session ]) ifTrue: [ ^ self ].
+	shown := pictureExtent ifNil: [ 0 @ 0 ].
+	(form isNil or: [ (extent <= form extent) not or: [ self class is: form extent muchLargerThan: extent ] ]) ifTrue: [
+		| old |
+		old := form.
+		form := self class formThatHolds: extent.
+		old ifNotNil: [
+			old displayOn: form at: 0 @ 0 rule: Form over.
+			self class leaveForm: old ] ].
+	((0 @ 0 extent: extent) areasOutside: (0 @ 0 extent: shown)) do: [ :area |
+		form fill: area fillColor: (Color colorFromPixelValue: 16rFF000000 + terminal defaultBackground depth: 32) ].
+	cursor := WordArray new: 4.
+	self leaveAllRowsOf: terminal.
+	imageSession := Smalltalk session.
+	pictureExtent := extent
+]
+
+{ #category : 'private' }
+GhosttyVTPainter >> noteChangesOf: terminal focused: focused all: all [
+	"Add the rows that have changed to those that are left. The user interrupt can stop the process anywhere in here, and closing the debugger terminates it: so what says that a change was noted comes after the rows."
+
+	| number new |
+	font handle. "in an image that was started again its cells may have another size"
+	number := terminal frameNumber.
+	self makeFormFor: terminal.
+	(all or: [ frameNumber isNil or: [ (number between: frameNumber and: frameNumber + 1) not ] ])
+		ifTrue: [ self leaveAllRowsOf: terminal ]
+		ifFalse: [ number = frameNumber ifFalse: [ terminal dirtyRowsDo: [ :y | self leaveRow: y ] ] ].
+	new := self cursorOf: terminal focused: focused.
+	new = cursor ifFalse: [ "it was painted over a row that may not have changed"
+		{ cursor. new } do: [ :each |
+			((each at: 3) > 0 and: [ (each at: 2) < terminal rows ]) ifTrue: [ self leaveRow: (each at: 2) ] ].
+		cursor := new ].
+	(isBroken and: [ countLeft > 0 ]) ifTrue: [
+		self leaveAllRowsOf: terminal.
+		isBroken := false ].
+	frameNumber := number
+]
+
+{ #category : 'painting' }
 GhosttyVTPainter >> paint: terminal focused: focused all: all [
-	"Paint what changed in the last frame. Answer the rectangle of the surface to show again, or nil."
+	"Paint what changed in the last frame and what earlier turns have left, for as long as a turn may take. Answer the rectangle of the form to show again, or nil."
 
-	| first last row |
-	first := terminal rows.
-	last := -1.
-	row := [ :y |
-	       y < terminal rows ifTrue: [
-		       self drawRow: y of: terminal.
-		       first := first min: y.
-		       last := last max: y ] ].
-	all
-		ifTrue: [ 0 to: terminal rows - 1 do: row ]
-		ifFalse: [
-			terminal dirtyRowsDo: row.
-			"the cursor was painted over a row that may not have changed"
-			cursorBox = (self cursorBoxOf: terminal focused: focused) ifFalse: [
-				cursorBox ifNotNil: [ row value: cursorBox second ].
-				terminal isCursorVisible ifTrue: [ row value: terminal cursorRow ] ] ].
-	last < 0 ifTrue: [ ^ nil ].
-	cursorBox := self cursorBoxOf: terminal focused: focused.
-	(cursorBox notNil and: [ cursorBox second between: first and: last ]) ifTrue: [
-		self drawCursorOf: terminal focused: focused ].
-	^ 0 @ (first * cellHeight) corner: terminal columns * cellWidth @ (last + 1 * cellHeight)
+	| start area hasFailed |
+	start := Time microsecondClockValue.
+	hasFailed := false.
+	[
+	self noteChangesOf: terminal focused: focused all: all.
+	[ self hasRowsLeft and: [ area isNil or: [ Time microsecondClockValue - start < self class turnMicroseconds ] ] ] whileTrue: [
+		| handle painted |
+		handle := font handle.
+		painted := [ self paintSomeRowsOf: terminal with: handle ] on: GhosttyVTError do: [ :error |
+			           hasFailed ifTrue: [ error pass ].
+			           error return: nil ].
+		painted
+			ifNil: [ "a stale handle, a font in error, or another process has changed the size of the terminal: once more, with all that made anew"
+				hasFailed := true.
+				font renew: handle.
+				self noteChangesOf: terminal focused: focused all: false ]
+			ifNotNil: [ area := area ifNil: [ painted ] ifNotNil: [ area merge: painted ] ] ] ] on: Error do: [ :error | "the next change paints all: without one it would only come again"
+		countLeft := 0.
+		isBroken := true.
+		error pass ].
+	^ area
 ]
 
 { #category : 'private' }
-GhosttyVTPainter >> cursorBoxOf: terminal focused: focused [
-	"What the cursor looks like, to notice changes; nil when hidden."
+GhosttyVTPainter >> paintSomeRowsOf: terminal with: handle [
+	"One call of the plugin, with the next rows that are left. Answer their rectangle."
 
-	^ terminal isCursorVisible ifTrue: [
-		  { terminal cursorColumn. terminal cursorRow. terminal cursorStyle. terminal cursorColor. focused } ]
+	| rows count next clusters |
+	rows := WordArray new: (self class cellsAtOnce // terminal columns max: 1).
+	count := 0.
+	next := rowsLeft indexOf: 1 startingAt: nextRow + 1.
+	next = 0 ifTrue: [ next := rowsLeft indexOf: 1 ].
+	[ next > 0 and: [ count < rows size ] ] whileTrue: [
+		count := count + 1.
+		rows at: count put: next - 1.
+		next := rowsLeft indexOf: 1 startingAt: next + 1 ].
+	clusters := terminal clustersOfRows: rows count: count.
+	form unhibernate. "saving the image has compressed it"
+	GhosttyVTPrimitives
+		checkCairo: (GhosttyVTPrimitives
+				 primPainter: handle
+				 bits: form bits
+				 width: form width
+				 height: form height
+				 grid: terminal grid
+				 columns: terminal columns
+				 rows: terminal rows
+				 dirtyRows: rows
+				 count: count
+				 clusters: clusters
+				 bytes: clusters size
+				 cursor: cursor)
+		operation: 'primitivePainterPaint'.
+	1 to: count do: [ :i | rowsLeft at: (rows at: i) + 1 put: 0 ].
+	countLeft := countLeft - count.
+	nextRow := (rows at: count) + 1.
+	^ 0 @ ((rows at: 1) * self cellHeight) corner: pictureExtent x @ (nextRow * self cellHeight)
 ]
 
-{ #category : 'cairo' }
-GhosttyVTPainter >> rectangle: cr x: x y: y width: width height: height [
+{ #category : 'accessing' }
+GhosttyVTPainter >> picture [
+	"A copy of what was painted."
 
-	^ self ffiCall: #( void cairo_rectangle ( void* cr , double x , double y , double width , double height ) )
+	^ form copy: (0 @ 0 extent: pictureExtent)
+]
+
+{ #category : 'accessing' }
+GhosttyVTPainter >> pictureExtent [
+	"The part of the form that shows the terminal."
+
+	^ pictureExtent
 ]
 
 { #category : 'releasing' }
 GhosttyVTPainter >> release [
-	"The surface frees itself when it is garbage collected. A context of an earlier run of the image is only a stale address."
 
-	(context notNil and: [ imageSession == Smalltalk session ]) ifTrue: [ self destroy: context ].
-	context := nil.
-	surface := nil
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> selectFace: cr family: family slant: slant weight: weight [
-
-	^ self ffiCall: #( void cairo_select_font_face ( void* cr , void* family , int slant , int weight ) )
-]
-
-{ #category : 'drawing' }
-GhosttyVTPainter >> setColor: rgb [
-
-	self
-		setSource: context
-		red: ((rgb bitShift: -16) bitAnd: 255) / 255.0
-		green: ((rgb bitShift: -8) bitAnd: 255) / 255.0
-		blue: (rgb bitAnd: 255) / 255.0
-]
-
-{ #category : 'private' }
-GhosttyVTPainter >> setFace: style [
-	"Bit 0 bold, bit 1 italic, as in GhosttyStyleFlags."
-
-	style = faceStyle ifTrue: [ ^ self ].
-	faceStyle := style.
-	self
-		selectFace: context
-		family: fontName utf8Encoded , #[ 0 ]
-		slant: ((style bitAnd: 2) = 0 ifTrue: [ 0 ] ifFalse: [ 1 ])
-		weight: (style bitAnd: 1)
+	font releaseFor: self.
+	form ifNotNil: [ :old |
+		form := nil.
+		self class leaveForm: old ].
+	pictureExtent := nil
 ]
 
 { #category : 'initialization' }
 GhosttyVTPainter >> setFontName: aString size: aNumber [
 
-	fontName := aString.
-	fontSize := aNumber.
-	self setSurfaceExtent: 16 @ 16.
-	self measure
+	font := GhosttyVTFont family: aString size: aNumber asFloat for: self
 ]
 
-{ #category : 'cairo' }
-GhosttyVTPainter >> setFontSize: cr to: size [
+{ #category : 'painting' }
+GhosttyVTPainter >> startOver [
+	"Forget the rows that are left: the terminal has got another size, and its next frame changes all of them."
 
-	^ self ffiCall: #( void cairo_set_font_size ( void* cr , double size ) )
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> setLineWidth: cr to: width [
-
-	^ self ffiCall: #( void cairo_set_line_width ( void* cr , double width ) )
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> setSource: cr red: red green: green blue: blue [
-
-	^ self ffiCall: #( void cairo_set_source_rgb ( void* cr , double red , double green , double blue ) )
-]
-
-{ #category : 'initialization' }
-GhosttyVTPainter >> setSurfaceExtent: aPoint [
-	"A new, empty surface: paint everything after this."
-
-	self release.
-	surface := AthensCairoSurface extent: aPoint.
-	context := self create: surface getHandle.
-	imageSession := Smalltalk session.
-	cursorBox := nil.
-	faceStyle := nil.
-	self setFontSize: context to: fontSize asFloat
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> showText: cr string: aByteArray [
-
-	^ self ffiCall: #( void cairo_show_text ( void* cr , void* aByteArray ) )
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> stroke: cr [
-
-	^ self ffiCall: #( void cairo_stroke ( void* cr ) )
-]
-
-{ #category : 'cairo' }
-GhosttyVTPainter >> textExtents: cr string: string into: aByteArray [
-
-	^ self ffiCall: #( void cairo_text_extents ( void* cr , void* string , void* aByteArray ) )
+	countLeft := 0
 ]
