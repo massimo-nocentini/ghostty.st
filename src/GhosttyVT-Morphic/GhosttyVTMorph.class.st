@@ -6,6 +6,8 @@ A terminal in the Pharo world. Try
 
 Keys go to the program, with these exceptions: Shift-PageUp and Shift-PageDown scroll back, and Ctrl-Shift-V pastes.
 The size in columns and rows follows the size of the window.
+
+Output is painted in the user interface process, by one terminal after the other: after painting, all of them leave that process alone for as long as it took (#paintSoon:). A terminal whose painting is stuck in a debugger does not hold up the others.
 "
 Class {
 	#name : 'GhosttyVTMorph',
@@ -21,11 +23,34 @@ Class {
 		'bells',
 		'pressedButton',
 		'ended',
-		'refreshPending'
+		'refreshPending',
+		'isPainting'
+	],
+	#classVars : [
+		'PaintProcess',
+		'PaintQueue',
+		'PaintSession',
+		'RestEnd'
 	],
 	#category : 'GhosttyVT-Morphic',
 	#package : 'GhosttyVT-Morphic'
 }
+
+{ #category : 'class initialization' }
+GhosttyVTMorph class >> initialize [
+
+	PaintQueue := OrderedCollection new.
+	RestEnd := 0
+]
+
+{ #category : 'painting' }
+GhosttyVTMorph class >> addRestFrom: start [
+	"The user interface process has painted since start, in microseconds: rest as long, but not over a second."
+
+	| now |
+	now := Time microsecondClockValue.
+	RestEnd := now + (self restLeft * 1000 + (now - start) min: 1000000)
+]
 
 { #category : 'instance creation' }
 GhosttyVTMorph class >> open [
@@ -39,6 +64,54 @@ GhosttyVTMorph class >> openOn: aCollection [
 	"aCollection holds the absolute path of a program, then its arguments."
 
 	^ (self run: aCollection columns: 80 rows: 24) openInWindow
+]
+
+{ #category : 'painting' }
+GhosttyVTMorph class >> paintNext [
+	"In the user interface process: refresh the terminal that waits longest."
+
+	| morph |
+	morph := GhosttyVTSession uninterrupted: [ PaintQueue ifNotEmpty: [ PaintQueue removeFirst ] ifEmpty: [ nil ] ].
+	morph ifNotNil: [ morph refreshAsRequested ]
+]
+
+{ #category : 'painting' }
+GhosttyVTMorph class >> paintQueued [
+	"Have the terminals of the queue painted, with a rest after each."
+
+	| painted rest |
+	[ PaintQueue isEmpty ] whileFalse: [
+		[ (rest := self restLeft) > 0 ] whileTrue: [ (Delay forMilliseconds: rest) wait ].
+		painted := Semaphore new.
+		self currentWorld defer: [ [ self paintNext ] ensure: [ painted signal ] ].
+		"an error, or the user interrupt, may have left that in a debugger: then go on in the new user interface process"
+		painted waitTimeoutMilliseconds: 1000 ]
+]
+
+{ #category : 'painting' }
+GhosttyVTMorph class >> paintSoon: aMorph [
+	"Sent by the processes of the sessions. A flooding program asks all the time: without the rest, painting would fill the user interface process."
+
+	GhosttyVTSession uninterrupted: [
+		PaintSession == Smalltalk session ifFalse: [ "what an earlier run of the image left"
+			PaintSession := Smalltalk session.
+			PaintQueue := OrderedCollection new ].
+		PaintQueue addLast: aMorph.
+		(PaintProcess isNil or: [ PaintProcess isTerminated ]) ifTrue: [ "above the user interrupt, which never finds it"
+			PaintProcess := [ self paintQueued ] forkAt: Processor highIOPriority named: 'GhosttyVT painting' ] ]
+]
+
+{ #category : 'painting' }
+GhosttyVTMorph class >> restLeft [
+	"In milliseconds."
+
+	| rest |
+	rest := RestEnd - Time microsecondClockValue.
+	rest > 1000000 ifTrue: [ "the clock was set back"
+		RestEnd := 0 ].
+	^ (rest between: 1 and: 1000000)
+		  ifTrue: [ rest + 999 // 1000 ]
+		  ifFalse: [ 0 ]
 ]
 
 { #category : 'instance creation' }
@@ -92,25 +165,28 @@ GhosttyVTMorph >> close [
 	self stopStepping.
 	form := nil.
 	session ifNotNil: [ session close ].
-	painter ifNotNil: [ painter release ].
-	painter := nil
+	isPainting ifFalse: [ self releasePainter ] "else #refresh does it"
 ]
 
 { #category : 'geometry' }
 GhosttyVTMorph >> columnsAndRowsFor: aPoint [
+	"In a window too large for a terminal, some rows at the bottom stay empty."
 
-	^ (aPoint x // painter cellWidth max: 2) @ (aPoint y // painter cellHeight max: 1)
+	^ GhosttyVTTerminal largestSizeWithin: (aPoint x // painter cellWidth max: 2) @ (aPoint y // painter cellHeight max: 1)
 ]
 
 { #category : 'drawing' }
 GhosttyVTMorph >> drawOn: aCanvas [
 
+	| start |
 	(painter isNil or: [ session isNil or: [ session isCurrent not or: [ form isNil ] ] ]) ifTrue: [
 		aCanvas fillRectangle: self bounds color: Color black.
 		aCanvas drawString: 'This terminal has ended' at: self topLeft + 8 font: self theme labelFont color: Color gray.
 		^ self ].
+	start := Time microsecondClockValue.
 	aCanvas fillRectangle: self bounds color: self backgroundColor.
-	aCanvas drawImage: form at: self topLeft sourceRect: (0 @ 0 extent: (painter extentFor: session terminal))
+	aCanvas drawImage: form at: self topLeft sourceRect: (0 @ 0 extent: (painter extentFor: session terminal)).
+	self class addRestFrom: start "showing takes as long as painting"
 ]
 
 { #category : 'drawing' }
@@ -211,6 +287,7 @@ GhosttyVTMorph >> initialize [
 	repaint := true.
 	ended := false.
 	refreshPending := false.
+	isPainting := false.
 	titleChanges := 0.
 	bells := 0
 ]
@@ -324,6 +401,19 @@ GhosttyVTMorph >> openInWindow [
 	^ self
 ]
 
+{ #category : 'stepping' }
+GhosttyVTMorph >> paintChangesOf: terminal [
+
+	| area |
+	(self shouldWait: terminal) ifTrue: [ ^ self ].
+	session updateFrame.
+	session isCurrent ifFalse: [ ^ self ]. "closed by another process"
+	area := painter paint: terminal focused: focused all: repaint.
+	repaint := false.
+	area ifNotNil: [ self invalidRect: (area translateBy: self topLeft) ].
+	session isCurrent ifTrue: [ self showEffectsOf: terminal ]
+]
+
 { #category : 'accessing' }
 GhosttyVTMorph >> painter [
 
@@ -344,17 +434,30 @@ GhosttyVTMorph >> preferredExtent [
 
 { #category : 'stepping' }
 GhosttyVTMorph >> refresh [
-	"Paint what changed since the last time."
+	"Paint what changed since the last time. Not while another process is at it: an error, or the user interrupt, may have left that in a debugger, and each output would open one more."
 
-	| area terminal |
-	(painter isNil or: [ session isNil or: [ session isCurrent not ] ]) ifTrue: [ ^ self ].
-	terminal := session terminal.
-	(self shouldWait: terminal) ifTrue: [ ^ self ].
-	session updateFrame.
-	area := painter paint: terminal focused: focused all: repaint.
-	repaint := false.
-	area ifNotNil: [ self invalidRect: (area translateBy: self topLeft) ].
-	self showEffectsOf: terminal
+	(painter isNil or: [ session isNil or: [ session isCurrent not or: [ isPainting ] ] ]) ifTrue: [ ^ self ].
+	isPainting := true. "no other process runs between the test and this"
+	[ self paintChangesOf: session terminal ] ensure: [
+		isPainting := false.
+		session isCurrent ifFalse: [ self releasePainter ] ]
+]
+
+{ #category : 'stepping' }
+GhosttyVTMorph >> refreshAsRequested [
+
+	| start |
+	refreshPending := false. "what comes from now on needs another one"
+	start := Time microsecondClockValue.
+	self refresh.
+	self class addRestFrom: start
+]
+
+{ #category : 'private' }
+GhosttyVTMorph >> releasePainter [
+
+	painter ifNotNil: [ painter release ].
+	painter := nil
 ]
 
 { #category : 'stepping' }
@@ -364,25 +467,26 @@ GhosttyVTMorph >> requestRefresh [
 	refreshPending ifTrue: [ ^ self ].
 	self isInWorld ifFalse: [ ^ self ].
 	refreshPending := true.
-	self world defer: [
-		refreshPending := false.
-		self refresh ]
+	self class paintSoon: self
 ]
 
 { #category : 'initialization' }
 GhosttyVTMorph >> run: aCollection columns: columns rows: rows fontName: aString size: aNumber [
 
+	[
+	| size |
 	painter := GhosttyVTPainter fontName: aString size: aNumber.
+	size := GhosttyVTTerminal largestSizeWithin: columns @ rows.
 	session := GhosttyVTSession new
 		           run: aCollection
 		           environment: GhosttyVTPty defaultEnvironment
-		           columns: columns
-		           rows: rows
+		           columns: size x
+		           rows: size y
 		           cellWidth: painter cellWidth
 		           cellHeight: painter cellHeight.
 	self newSurface.
 	super extent: (painter extentFor: session terminal).
-	session onOutput: [ self requestRefresh ]
+	session onOutput: [ self requestRefresh ] ] ifCurtailed: [ self close ]
 ]
 
 { #category : 'event handling' }

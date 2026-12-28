@@ -1,4 +1,4 @@
-"Speed, and a stress run: the JIT, the garbage collector and FFI together."
+"Speed, and a stress run: the JIT, the garbage collector, the plugin and FFI together."
 | out t p text ms n s start sessions |
 out := Stdio stdout.
 t := GhosttyVTTerminal columns: 120 rows: 40. p := GhosttyVTPainter fontName: 'DejaVu Sans Mono' size: 14.
@@ -20,4 +20,4 @@ start := Time millisecondClockValue. n := 0.
 	Smalltalk garbageCollect. n := n + 4 ].
 out << 'stress: ' << n printString << ' terminals in 20 s'; lf.
 (Delay forMilliseconds: 500) wait.
-out << 'descriptors left: ' << ('/proc/self/fd' asFileReference children size) printString << ', children left: ' << ((GhosttyVTPosix uniqueInstance waitpid: -1 status: (ByteArray new: 4) options: 1) = -1 ifTrue: [ 'none' ] ifFalse: [ 'some' ]); lf.
+out << 'descriptors left: ' << ('/proc/self/fd' asFileReference children size) printString << ', left in the plugin (terminals, programs, painters, children, replies dropped): ' << GhosttyVTPrimitives primInfo last printString; lf.

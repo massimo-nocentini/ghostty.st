@@ -1,15 +1,19 @@
 "
-A process running on a pseudo-terminal, started through the VM's libtty. The master side is non-blocking: #readInto: answers at once.
+A program running on a pseudo-terminal of the GhosttyPlugin.
+
+The plugin moves the bytes: #pumpInto: feeds the program's output to a terminal and answers at once, and `semaphore` is signalled when there is more to do, also at the end of the program. The handle goes when the program has ended and #close was sent; how it ended stays known.
 "
 Class {
 	#name : 'GhosttyVTPty',
 	#superclass : 'Object',
 	#instVars : [
-		'fd',
+		'handle',
+		'semaphore',
+		'index',
+		'isOpen',
 		'pid',
 		'exitStatus',
-		'signal',
-		'pending'
+		'signal'
 	],
 	#category : 'GhosttyVT-Core',
 	#package : 'GhosttyVT-Core'
@@ -31,72 +35,51 @@ GhosttyVTPty class >> defaultEnvironment [
 	^ environment
 ]
 
-{ #category : 'accessing' }
-GhosttyVTPty class >> launcher [
-	"The program that gives the child default signals and no descriptors of the VM (helper/pgt-launch.c)."
-
-	^ (GhosttyVTLibrary uniqueInstance unix64LibraryName asFileReference parent / 'pgt-launch') fullName
-]
-
 { #category : 'instance creation' }
 GhosttyVTPty class >> spawn: aCollection environment: aDictionary columns: columns rows: rows [
-	"aCollection holds the absolute path of the program, then its arguments. It starts in the home directory."
+	"aCollection holds the absolute path of the program, then its arguments. It starts in the home directory, or in / when that cannot be opened. A program that cannot be started signals a GhosttyVTError with the reason."
 
 	^ self new spawn: aCollection environment: aDictionary columns: columns rows: rows
 ]
 
 { #category : 'private' }
 GhosttyVTPty >> checkExit [
-	"Answer true when the child has ended, reaping it."
+	"Answer true when the program has ended. How it ended is nil when nobody knows."
 
-	| status |
+	| current status |
 	(exitStatus notNil or: [ signal notNil ]) ifTrue: [ ^ true ].
-	pid ifNil: [ ^ true ].
-	status := ByteArray new: 4.
-	(self posix waitpid: pid status: status options: 1 "WNOHANG") = pid ifFalse: [ ^ false ].
-	(status at: 1) = 16r7F ifTrue: [ ^ false ]. "stopped, not ended"
-	((status at: 1) bitAnd: 16r7F) = 0
-		ifTrue: [ exitStatus := status at: 2 ]
-		ifFalse: [ signal := (status at: 1) bitAnd: 16r7F ].
+	current := handle ifNil: [ ^ true ].
+	status := GhosttyVTPrimitives do: [ GhosttyVTPrimitives primPtyStatus: current ] ifStale: [ -1 ].
+	status ifNil: [ ^ false ].
+	(status between: 0 and: 255) ifTrue: [ exitStatus := status ].
+	status > 255 ifTrue: [ signal := status - 256 ].
 	^ true
 ]
 
 { #category : 'closing' }
 GhosttyVTPty >> close [
-	"Close the master side, which hangs up the child, and reap it in the background."
+	"Hang the program up, and wait for its end in the background."
 
-	fd ifNil: [ ^ self ].
-	self posix close: fd.
-	fd := nil.
-	pending := nil.
-	self checkExit ifTrue: [ ^ self ].
-	[
-		| tries |
-		tries := 0.
-		[ self checkExit ] whileFalse: [
-			(tries := tries + 1) = 40 ifTrue: [ self posix kill: pid signal: 9 ].
-			tries > 80 ifTrue: [ ^ self ].
-			(Delay forMilliseconds: 50) wait ] ]
-		forkAt: Processor userBackgroundPriority
-		named: 'GhosttyVT reaper of ' , pid printString
+	self isOpen ifFalse: [ ^ self ].
+	isOpen := false.
+	GhosttyVTPrimitives do: [ GhosttyVTPrimitives primPtyClose: handle ] ifStale: [  ].
+	self checkExit ifTrue: [ ^ self releaseHandle ].
+	"above the priority of the user interface, which may be busy"
+	[ self reap ] forkAt: Processor userSchedulingPriority + 1 named: 'GhosttyVT reaper of ' , pid printString
 ]
 
 { #category : 'private' }
-GhosttyVTPty >> cStrings: aCollection during: aBlock [
-	"Evaluate aBlock with a NULL-terminated char*[] in C memory."
+GhosttyVTPty >> cStrings: aCollection [
+	"Each string in UTF-8, ended by a 0."
 
-	| table strings |
-	strings := aCollection collect: [ :each |
-		           | bytes |
-		           bytes := each utf8Encoded.
-		           (bytes includes: 0) ifTrue: [ self error: 'NUL inside an argument' ].
-		           (ExternalAddress gcallocate: bytes size + 1)
-			           replaceFrom: 1 to: bytes size with: bytes startingAt: 1;
-			           byteAt: bytes size + 1 put: 0;
-			           yourself ].
-	table := ByteArray new: strings size + 1 * 8.
-	strings withIndexDo: [ :each :index | table pointerAt: index - 1 * 8 + 1 put: each ].
-	^ [ aBlock value: table ] ensure: [ strings size "keeps the strings alive" ]
+	^ ByteArray streamContents: [ :stream |
+		  aCollection do: [ :each |
+			  | bytes |
+			  bytes := each utf8Encoded.
+			  (bytes includes: 0) ifTrue: [ self error: 'NUL inside an argument' ].
+			  stream
+				  nextPutAll: bytes;
+				  nextPut: 0 ] ]
 ]
 
 { #category : 'accessing' }
@@ -105,27 +88,10 @@ GhosttyVTPty >> exitStatus [
 	^ exitStatus
 ]
 
-{ #category : 'accessing' }
-GhosttyVTPty >> fd [
-
-	^ fd
-]
-
-{ #category : 'writing' }
-GhosttyVTPty >> flush [
-	"Write what the kernel accepts now; the rest stays pending. The kernel's input queue of a terminal is about 4 KB, so long pastes take several rounds."
-
-	| written |
-	[ fd notNil and: [ pending isNotEmpty ] ] whileTrue: [
-		written := self posix write: fd from: pending size: pending size.
-		written <= 0 ifTrue: [ ^ self ].
-		pending := pending copyFrom: written + 1 to: pending size ]
-]
-
 { #category : 'testing' }
 GhosttyVTPty >> isOpen [
 
-	^ fd notNil
+	^ isOpen == true
 ]
 
 { #category : 'accessing' }
@@ -134,36 +100,52 @@ GhosttyVTPty >> pid [
 	^ pid
 ]
 
-{ #category : 'private' }
-GhosttyVTPty >> posix [
+{ #category : 'reading' }
+GhosttyVTPty >> pumpInto: aTerminal [
+	"Move what waits, for 3 ms at most and one step of the terminal: input to the program, its output to aTerminal, and the terminal's replies back. Answer bytes << 2 | code: 0 the end, 1 there is more, 2 look again after 100 ms, 3 #wait."
 
-	^ GhosttyVTPosix uniqueInstance
+	^ GhosttyVTPrimitives primPty: handle pumpInto: aTerminal handle budget: 3000
 ]
 
-{ #category : 'reading' }
-GhosttyVTPty >> readInto: aByteArray [
-	"Answer how many bytes were read: 0 when there are none now."
+{ #category : 'closing' }
+GhosttyVTPty >> reap [
+	"The hangup ends most programs at once. Kill one that ignores it after 2 seconds, and give up after 4."
 
-	fd ifNil: [ ^ 0 ].
-	^ (self posix read: fd into: aByteArray size: aByteArray size) max: 0
+	| start killed |
+	start := Time millisecondClockValue.
+	killed := false.
+	[
+	[ self checkExit or: [ (Time millisecondsSince: start) > 4000 ] ] whileFalse: [
+		(killed not and: [ (Time millisecondsSince: start) > 2000 ]) ifTrue: [
+			killed := true.
+			GhosttyVTPrimitives primPty: handle signal: 9 ].
+		self waitAtMost: 100 ] ] ensure: [ self releaseHandle ] "also when this process is terminated, as SUnit does after a test"
+]
+
+{ #category : 'private' }
+GhosttyVTPty >> releaseHandle [
+
+	| old |
+	old := handle.
+	handle := nil.
+	GhosttyVTPrimitives release: old.
+	Smalltalk unregisterExternalObject: semaphore
 ]
 
 { #category : 'accessing' }
 GhosttyVTPty >> resizeColumns: columns rows: rows cellWidth: width cellHeight: height [
-	"The kernel sends SIGWINCH to the foreground process group."
+	"The kernel sends SIGWINCH to the foreground process group. The terminal's own report of its size goes out with the next pump."
 
-	| size |
-	fd ifNil: [ ^ self ].
-	size := ByteArray new: 8.
-	{ rows. columns. columns * width. rows * height } withIndexDo: [ :each :index |
-		size unsignedShortAt: index - 1 * 2 + 1 put: (each min: 65535) ].
-	(self posix ioctl: fd request: 16r5414 "TIOCSWINSZ" argument: size) = 0 ifFalse: [
-		self error: 'TIOCSWINSZ failed' ]
+	self isOpen ifFalse: [ ^ self ].
+	GhosttyVTPrimitives
+		checkSystem: (GhosttyVTPrimitives primPty: handle resize: columns rows: rows width: columns * width height: rows * height)
+		operation: 'primitivePtyResize'.
+	semaphore signal
 ]
 
 { #category : 'accessing' }
 GhosttyVTPty >> signal [
-	"The signal that ended the child, or nil."
+	"The signal that ended the program, or nil."
 
 	^ signal
 ]
@@ -171,40 +153,73 @@ GhosttyVTPty >> signal [
 { #category : 'instance creation' }
 GhosttyVTPty >> spawn: aCollection environment: aDictionary columns: columns rows: rows [
 
-	| flags launcher home |
-	pending := ByteArray new.
-	aCollection first asFileReference exists ifFalse: [ self error: 'No program ' , aCollection first ].
-	launcher := self class launcher.
-	launcher asFileReference exists ifFalse: [ self error: 'No ' , launcher ].
-	home := aDictionary at: 'HOME' ifAbsent: [ '/' ].
-	flags := 8r2 "O_RDWR" bitOr: (8r400 "O_NOCTTY" bitOr: 8r2000000 "O_CLOEXEC").
-	fd := self posix openpt: flags.
-	fd < 0 ifTrue: [ fd := nil. self error: 'posix_openpt failed' ].
+	| result |
+	GhosttyVTPrimitives ensureAvailable.
+	semaphore := Semaphore new.
+	index := Smalltalk registerExternalObject: semaphore.
 	[
-		(self posix grantpt: fd) = 0 ifFalse: [ self error: 'grantpt failed' ].
-		(self posix unlockpt: fd) = 0 ifFalse: [ self error: 'unlockpt failed' ].
-		self resizeColumns: columns rows: rows cellWidth: 0 cellHeight: 0.
-		(self posix fcntl: fd command: 4 "F_SETFL" argument: 8r4002 "O_RDWR | O_NONBLOCK") = 0 ifFalse: [
-			self error: 'O_NONBLOCK failed' ].
-		self
-			cStrings: { launcher. home } , aCollection
-			during: [ :argv |
-				self
-					cStrings: (aDictionary associations collect: [ :each | each key , '=' , each value ])
-					during: [ :envp |
-						pid := GhosttyVTLibTTY uniqueInstance
-							       spawn: fd
-							       path: launcher utf8Encoded , #[ 0 ]
-							       arguments: argv
-							       environment: envp ] ].
-		pid > 0 ifFalse: [ pid := nil. self error: 'tty_spawn failed' ] ]
-		ifCurtailed: [ self close ]
+	result := self
+		          start: aCollection
+		          environment: aDictionary
+		          directory: (aDictionary at: 'HOME' ifAbsent: [ '/' ])
+		          columns: columns
+		          rows: rows.
+	(result < 0 and: [ (result negated bitShift: -16) = 2 "the directory" ]) ifTrue: [
+		result := self start: aCollection environment: aDictionary directory: '/' columns: columns rows: rows ].
+	result < 0 ifTrue: [ self startFailed: result negated program: aCollection first ].
+	handle := result.
+	isOpen := true.
+	pid := GhosttyVTPrimitives primPtyPid: handle ] ifCurtailed: [
+		handle
+			ifNil: [ Smalltalk unregisterExternalObject: semaphore ]
+			ifNotNil: [ self close ] ]
+]
+
+{ #category : 'private' }
+GhosttyVTPty >> start: aCollection environment: aDictionary directory: aString columns: columns rows: rows [
+
+	^ GhosttyVTPrimitives
+		  primPtySpawn: aCollection first utf8Encoded
+		  arguments: (self cStrings: aCollection)
+		  environment: (self cStrings: (aDictionary associations collect: [ :each | each key , '=' , each value ]))
+		  directory: (aString ifEmpty: [ '/' ]) utf8Encoded
+		  columns: columns
+		  rows: rows
+		  width: 0
+		  height: 0
+		  semaphore: index
+]
+
+{ #category : 'private' }
+GhosttyVTPty >> startFailed: anInteger program: aString [
+	"anInteger is stage << 16 | errno."
+
+	| stage reason |
+	stage := #( 'a pseudo-terminal' 'its directory' 'the program' ) at: (anInteger bitShift: -16).
+	reason := anInteger bitAnd: 16rFFFF.
+	GhosttyVTError
+		signalOperation: 'primitivePtySpawn'
+		reason: reason negated
+		message: 'Cannot start ' , aString , ': ' , stage , ': ' , (GhosttyVTPrimitives primErrorString: reason)
+]
+
+{ #category : 'waiting' }
+GhosttyVTPty >> wait [
+	"Until there is something to pump, or the program has ended. It may be nothing."
+
+	semaphore wait
+]
+
+{ #category : 'waiting' }
+GhosttyVTPty >> waitAtMost: milliseconds [
+
+	semaphore waitTimeoutMilliseconds: milliseconds
 ]
 
 { #category : 'writing' }
 GhosttyVTPty >> write: aByteArray [
+	"What the program does not take now is sent later, by the pump."
 
-	fd ifNil: [ ^ self ].
-	pending := pending , aByteArray.
-	self flush
+	(self isOpen and: [ aByteArray isNotEmpty ]) ifFalse: [ ^ self ].
+	GhosttyVTPrimitives primPty: handle write: aByteArray from: 1 count: aByteArray size
 ]

@@ -1,6 +1,3 @@
 PharoDebug.log
 crash.dmp
 /build/
-/helper/libghosttypharo.so
-/helper/pgt-launch
-/helper/smoke

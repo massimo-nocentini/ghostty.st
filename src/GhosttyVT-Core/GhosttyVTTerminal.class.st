@@ -1,7 +1,9 @@
 "
 A libghostty-vt terminal and the image's copy of its screen.
 
-#feed:size: gives it the output of a program and #updateFrame copies the rows that changed into `grid`, four words per cell: codepoint, foreground (0xRRGGBB), background and attributes (see helper/pgt.c). Rows and columns count from 0, as in terminals.
+#feed:size: gives it the output of a program and #updateFrame copies the rows that changed into `grid`, four words per cell: codepoint, foreground (0xRRGGBB), background and attributes (see docs/Ghostty.md of the VM). `clusters` holds, for each row, the text of its cells of several code points, as the plugin wrote it, or nil. Rows and columns count from 0, as in terminals.
+
+The terminal itself is in the GhosttyPlugin, until #release.
 "
 Class {
 	#name : 'GhosttyVTTerminal',
@@ -36,6 +38,15 @@ GhosttyVTTerminal class >> columns: columns rows: rows cellWidth: width cellHeig
 ]
 
 { #category : 'accessing' }
+GhosttyVTTerminal class >> largestSizeWithin: aPoint [
+	"aPoint, columns @ rows, with fewer rows when the plugin has no terminal of so many cells."
+
+	| columns |
+	columns := aPoint x min: 65535.
+	^ columns @ (aPoint y min: (GhosttyVTPrimitives maximumCells // columns min: 65535))
+]
+
+{ #category : 'accessing' }
 GhosttyVTTerminal >> attributesAtColumn: x row: y [
 
 	^ grid at: y * columns + x * 4 + 4
@@ -60,6 +71,21 @@ GhosttyVTTerminal >> bufferSized: size [
 	^ buffer
 ]
 
+{ #category : 'private' }
+GhosttyVTTerminal >> clusterAt: cell row: y [
+	"The text of a cell of several code points, or nil. Records: cell index, byte size, UTF-8 padded to four bytes."
+
+	| records position size |
+	records := (clusters at: y + 1) ifNil: [ ^ nil ].
+	position := 1.
+	[ position < records size ] whileTrue: [
+		size := records unsignedLongAt: position + 4.
+		(records unsignedLongAt: position) = cell ifTrue: [
+			^ (records copyFrom: position + 8 to: position + 7 + size) utf8Decoded ].
+		position := position + 8 + (size + 3 bitClear: 3) ].
+	^ nil
+]
+
 { #category : 'accessing' }
 GhosttyVTTerminal >> codePointAtColumn: x row: y [
 
@@ -70,6 +96,12 @@ GhosttyVTTerminal >> codePointAtColumn: x row: y [
 GhosttyVTTerminal >> columns [
 
 	^ columns
+]
+
+{ #category : 'private' }
+GhosttyVTTerminal >> copyFrame [
+
+	^ self primitives primTerminal: handle frame: header grid: grid dirtyRows: dirtyRows clusters: clusterBytes
 ]
 
 { #category : 'accessing' }
@@ -132,27 +164,23 @@ GhosttyVTTerminal >> encode: aBlock [
 { #category : 'input' }
 GhosttyVTTerminal >> encodeFocus: gained [
 
-	^ self encode: [ :bytes | self library focus: handle gained: (gained ifTrue: [ 1 ] ifFalse: [ 0 ]) into: bytes size: bytes size ]
+	^ self encode: [ :bytes | self primitives primTerminal: handle focus: gained into: bytes ]
 ]
 
 { #category : 'input' }
 GhosttyVTTerminal >> encodeKey: key modifiers: modifiers text: aString unshifted: codePoint [
 	"key is a GhosttyKey. Answer the bytes the program expects for it in the terminal's present modes."
 
-	| text |
-	text := aString utf8Encoded.
 	^ self encode: [ :bytes |
-		  self library
-			  key: handle
+		  self primitives
+			  primTerminal: handle
 			  action: 1
 			  key: key
-			  mods: modifiers
+			  modifiers: modifiers
 			  consumed: 0
-			  text: text
-			  size: text size
+			  text: aString utf8Encoded
 			  unshifted: codePoint
-			  into: bytes
-			  size: bytes size ]
+			  into: bytes ]
 ]
 
 { #category : 'input' }
@@ -160,16 +188,15 @@ GhosttyVTTerminal >> encodeMouse: action button: button modifiers: modifiers pre
 	"action: 0 press, 1 release, 2 motion. button: 0 none, 1 left, 2 right, 3 middle, 4 and 5 wheel."
 
 	^ self encode: [ :bytes |
-		  self library
-			  mouse: handle
-			  action: action
+		  self primitives
+			  primTerminal: handle
+			  mouse: action
 			  button: button
-			  mods: modifiers
-			  pressed: (pressed ifTrue: [ 1 ] ifFalse: [ 0 ])
+			  modifiers: modifiers
+			  pressed: pressed
 			  x: aPoint x asFloat
 			  y: aPoint y asFloat
-			  into: bytes
-			  size: bytes size ]
+			  into: bytes ]
 ]
 
 { #category : 'input' }
@@ -177,8 +204,8 @@ GhosttyVTTerminal >> encodePaste: aString [
 
 	| text |
 	text := aString utf8Encoded.
-	self bufferSized: text size + 32.
-	^ self encode: [ :ignored | self library paste: handle text: text size: text size into: buffer size: buffer size ]
+	self bufferSized: text size + 12. "the brackets"
+	^ self encode: [ :bytes | self primitives primTerminal: handle paste: text into: bytes ]
 ]
 
 { #category : 'feeding' }
@@ -191,8 +218,12 @@ GhosttyVTTerminal >> feed: aStringOrBytes [
 
 { #category : 'feeding' }
 GhosttyVTTerminal >> feed: aByteArray size: size [
+	"The plugin stops after 3 ms, so that other processes get to run between the calls."
 
-	self library feed: handle bytes: aByteArray size: size
+	| done |
+	done := 0.
+	[ done < size ] whileTrue: [
+		done := done + (self primitives primTerminal: handle feed: aByteArray from: done + 1 count: size - done) ]
 ]
 
 { #category : 'accessing' }
@@ -207,6 +238,13 @@ GhosttyVTTerminal >> grid [
 	^ grid
 ]
 
+{ #category : 'accessing' }
+GhosttyVTTerminal >> handle [
+	"The plugin's, or nil after #release."
+
+	^ handle
+]
+
 { #category : 'testing' }
 GhosttyVTTerminal >> isAlternateScreen [
 
@@ -215,15 +253,16 @@ GhosttyVTTerminal >> isAlternateScreen [
 
 { #category : 'testing' }
 GhosttyVTTerminal >> isCursorVisible [
+	"Not outside the grid, where it can be when the program has switched to 132 columns: the grid keeps those of the window."
 
-	^ (header at: 6) = 1
+	^ (header at: 6) = 1 and: [ self cursorColumn < columns and: [ self cursorRow < rows ] ]
 ]
 
 { #category : 'testing' }
 GhosttyVTTerminal >> isHeld [
 	"True while the program asked not to show its half-drawn screen (mode 2026)."
 
-	^ (self library isHeld: handle) = 1
+	^ self primitives primTerminalIsHeld: handle
 ]
 
 { #category : 'testing' }
@@ -238,13 +277,6 @@ GhosttyVTTerminal >> isReleased [
 	^ handle isNil
 ]
 
-{ #category : 'private' }
-GhosttyVTTerminal >> library [
-
-	handle ifNil: [ self error: 'This terminal was released' ].
-	^ GhosttyVTLibrary uniqueInstance
-]
-
 { #category : 'accessing' }
 GhosttyVTTerminal >> lineAt: y [
 	"The text of a row of the last frame, without trailing blanks."
@@ -257,47 +289,29 @@ GhosttyVTTerminal >> lineAt: y [
 ]
 
 { #category : 'private' }
-GhosttyVTTerminal >> readClusters [
-	"Records: cell index, byte size, UTF-8 padded to four bytes."
+GhosttyVTTerminal >> primitives [
 
-	| position end |
-	position := 1.
-	end := header at: 11.
-	[ position < end ] whileTrue: [
-		| size |
-		size := clusterBytes unsignedLongAt: position + 4.
-		clusters
-			at: (clusterBytes unsignedLongAt: position)
-			put: (clusterBytes copyFrom: position + 8 to: position + 7 + size) utf8Decoded.
-		position := position + 8 + (size + 3 bitClear: 3) ]
+	handle ifNil: [ self error: 'This terminal was released' ].
+	^ GhosttyVTPrimitives
 ]
 
 { #category : 'releasing' }
 GhosttyVTTerminal >> release [
 
 	handle ifNil: [ ^ self ].
-	self library free: handle.
+	GhosttyVTPrimitives release: handle.
 	handle := nil
 ]
 
 { #category : 'accessing' }
 GhosttyVTTerminal >> resizeColumns: newColumns rows: newRows cellWidth: width cellHeight: height [
 
-	(self library resize: handle columns: newColumns rows: newRows cellWidth: width cellHeight: height) = 0 ifFalse: [
-		self error: 'Cannot resize the terminal' ].
-	columns := newColumns.
-	rows := newRows.
+	GhosttyVTPrimitives
+		check: (self primitives primTerminal: handle resize: newColumns rows: newRows cellWidth: width cellHeight: height)
+		operation: 'primitiveTerminalResize'.
 	cellWidth := width.
 	cellHeight := height.
-	self resetGrid
-]
-
-{ #category : 'private' }
-GhosttyVTTerminal >> resetGrid [
-
-	grid := WordArray new: columns * rows * 4.
-	dirtyRows := WordArray new: rows.
-	clusters := Dictionary new
+	self setGridColumns: newColumns rows: newRows
 ]
 
 { #category : 'accessing' }
@@ -316,7 +330,7 @@ GhosttyVTTerminal >> screenText [
 GhosttyVTTerminal >> scrollBy: lines [
 	"Negative: towards older lines."
 
-	self library scroll: handle by: lines
+	GhosttyVTPrimitives check: (self primitives primTerminal: handle scroll: lines) operation: 'primitiveTerminalScroll'
 ]
 
 { #category : 'scrolling' }
@@ -328,42 +342,76 @@ GhosttyVTTerminal >> scrollOffsetFromBottom [
 { #category : 'scrolling' }
 GhosttyVTTerminal >> scrollToBottom [
 
-	self library scrollToBottom: handle
+	GhosttyVTPrimitives check: (self primitives primTerminal: handle scroll: nil) operation: 'primitiveTerminalScroll'
 ]
 
 { #category : 'initialization' }
 GhosttyVTTerminal >> setColumns: newColumns rows: newRows cellWidth: width cellHeight: height [
 
-	| library |
-	library := GhosttyVTLibrary uniqueInstance.
-	library abiVersion = 1 ifFalse: [ self error: 'libghosttypharo.so does not match this code' ].
-	handle := library newColumns: newColumns rows: newRows cellWidth: width cellHeight: height scrollback: 10000000.
-	handle isNull ifTrue: [ handle := nil. self error: 'Cannot create a terminal' ].
-	columns := newColumns.
-	rows := newRows.
+	GhosttyVTPrimitives ensureAvailable.
+	handle := GhosttyVTPrimitives
+		          check: (GhosttyVTPrimitives
+				           primTerminalNew: newColumns
+				           rows: newRows
+				           cellWidth: width
+				           cellHeight: height
+				           scrollback: 10000000)
+		          operation: 'primitiveTerminalNew'.
 	cellWidth := width.
 	cellHeight := height.
 	header := WordArray new: 32.
-	clusterBytes := ByteArray new: 65536.
 	buffer := ByteArray new: 256.
-	self resetGrid
+	self setGridColumns: newColumns rows: newRows
+]
+
+{ #category : 'private' }
+GhosttyVTTerminal >> setGridColumns: newColumns rows: newRows [
+	"The next frame fills it: a changed size changes every row."
+
+	columns := newColumns.
+	rows := newRows.
+	grid := WordArray new: columns * rows * 4.
+	dirtyRows := WordArray new: rows.
+	clusters := Array new: rows.
+	"a letter and its accent in every cell take 12 bytes a cell; what finds no room loses its accents"
+	clusterBytes := ByteArray new: (columns * rows * 16 max: 65536)
 ]
 
 { #category : 'accessing' }
 GhosttyVTTerminal >> setForeground: foreground background: background [
 
-	self library setColors: handle foreground: foreground background: background
+	GhosttyVTPrimitives
+		check: (self primitives primTerminal: handle foreground: foreground background: background)
+		operation: 'primitiveTerminalSetColors'
+]
+
+{ #category : 'private' }
+GhosttyVTTerminal >> splitClusters [
+	"Give each row that changed its own records, so that the others keep theirs."
+
+	| position end |
+	self dirtyRowsDo: [ :y | clusters at: y + 1 put: nil ].
+	position := 1.
+	end := header at: 11.
+	[ position < end ] whileTrue: [
+		| start y |
+		start := position.
+		y := (clusterBytes unsignedLongAt: start) // columns.
+		[
+		position := position + 8 + ((clusterBytes unsignedLongAt: position + 4) + 3 bitClear: 3).
+		position < end and: [ (clusterBytes unsignedLongAt: position) // columns = y ] ] whileTrue.
+		clusters at: y + 1 put: (clusterBytes copyFrom: start to: position - 1) ]
 ]
 
 { #category : 'accessing' }
 GhosttyVTTerminal >> takeReply [
-	"The bytes the terminal itself wants to send to the program, such as the answer to a cursor position query."
+	"The bytes the terminal itself wants to send to the program, such as the answer to a cursor position query. The pump of a GhosttyVTPty sends them itself."
 
 	| result |
 	result := #[  ].
 	[
 		| part |
-		part := self encode: [ :bytes | self library takeReply: handle into: bytes size: bytes size ].
+		part := self encode: [ :bytes | self primitives primTerminal: handle takeReplyInto: bytes ].
 		result := result , part.
 		part isEmpty ] whileFalse.
 	^ result
@@ -374,7 +422,7 @@ GhosttyVTTerminal >> textAtColumn: x row: y [
 
 	| codePoint |
 	((self attributesAtColumn: x row: y) bitAnd: 16r100000) = 0 ifFalse: [
-		^ clusters at: y * columns + x ifAbsent: [ ' ' ] ].
+		^ (self clusterAt: y * columns + x row: y) ifNil: [ ' ' ] ].
 	codePoint := self codePointAtColumn: x row: y.
 	^ codePoint = 0
 		  ifTrue: [ ' ' ]
@@ -384,7 +432,7 @@ GhosttyVTTerminal >> textAtColumn: x row: y [
 { #category : 'accessing' }
 GhosttyVTTerminal >> title [
 
-	^ (self encode: [ :bytes | self library title: handle into: bytes size: bytes size ]) utf8Decoded
+	^ (self primitives primTerminalTitle: handle) utf8Decoded
 ]
 
 { #category : 'accessing' }
@@ -399,16 +447,11 @@ GhosttyVTTerminal >> updateFrame [
 	"Bring the grid up to date and answer how many rows changed."
 
 	| count |
-	count := self library
-		         frame: handle
-		         header: header
-		         grid: grid
-		         words: grid size
-		         rows: dirtyRows
-		         count: rows
-		         clusters: clusterBytes
-		         size: clusterBytes size.
-	count < 0 ifTrue: [ self error: 'libghostty-vt error ' , count printString ].
-	(header at: 11) > 0 ifTrue: [ self readClusters ].
+	count := self copyFrame.
+	count = -3 ifTrue: [ "the grid is too small: the header says how large it must be"
+		self setGridColumns: (header at: 2) rows: (header at: 3).
+		count := self copyFrame ].
+	GhosttyVTPrimitives check: count operation: 'primitiveTerminalFrame'.
+	self splitClusters.
 	^ count
 ]

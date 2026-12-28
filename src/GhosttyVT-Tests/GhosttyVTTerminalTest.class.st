@@ -54,6 +54,21 @@ GhosttyVTTerminalTest >> testClusterAndWideCharacters [
 ]
 
 { #category : 'tests' }
+GhosttyVTTerminalTest >> testClustersFollowTheirRows [
+
+	| accented |
+	accented := 'e' , (Character codePoint: 16r301) asString.
+	self show: accented , 'x' , accented , String crlf , 'y' , accented.
+	self assert: (terminal textAtColumn: 2 row: 0) equals: accented.
+	self assert: (terminal textAtColumn: 1 row: 1) equals: accented.
+	self show: '\e[2;1Hplain'.
+	self assert: (terminal lineAt: 0) equals: accented , 'x' , accented.
+	self assert: (terminal lineAt: 1) equals: 'plain'.
+	self show: '\e[1;1Hz'.
+	self assert: (terminal lineAt: 0) equals: 'zx' , accented
+]
+
+{ #category : 'tests' }
 GhosttyVTTerminalTest >> testColors [
 
 	self show: '\e[31mr\e[38;5;46mp\e[38;2;1;2;3mt\e[0m\e[48;2;4;5;6mb\e[0;7mi\e[0;1;4mu'.
@@ -67,6 +82,17 @@ GhosttyVTTerminalTest >> testColors [
 ]
 
 { #category : 'tests' }
+GhosttyVTTerminalTest >> testGridGrowsWithTheTerminal [
+	"When the plugin says that the grid is too small, nothing is lost."
+
+	terminal feed: 'kept'.
+	terminal instVarNamed: #grid put: (WordArray new: 4).
+	self assert: terminal updateFrame equals: 5.
+	self assert: (terminal lineAt: 0) equals: 'kept'.
+	self assert: terminal grid size equals: 20 * 5 * 4
+]
+
+{ #category : 'tests' }
 GhosttyVTTerminalTest >> testKeysFollowTheModes [
 
 	self assert: (terminal encodeKey: 22 modifiers: 2 text: 'c' unshifted: 99) equals: #[ 3 ].
@@ -75,6 +101,26 @@ GhosttyVTTerminalTest >> testKeysFollowTheModes [
 	self assert: (terminal encodeKey: 78 modifiers: 0 text: '' unshifted: 0) equals: #[ 27 79 65 ].
 	self assert: (terminal encodeKey: 58 modifiers: 0 text: '' unshifted: 0) equals: #[ 13 ].
 	self assert: (terminal encodeKey: 21 modifiers: 4 text: 'b' unshifted: 98) equals: #[ 27 98 ]
+]
+
+{ #category : 'tests' }
+GhosttyVTTerminalTest >> testLargestSize [
+
+	| limit |
+	limit := GhosttyVTPrimitives maximumCells.
+	self assert: (GhosttyVTTerminal largestSizeWithin: 80 @ 24) equals: 80 @ 24.
+	self assert: (GhosttyVTTerminal largestSizeWithin: 1000 @ 1000) equals: 1000 @ (limit // 1000).
+	self assert: (GhosttyVTTerminal largestSizeWithin: 100000 @ 100000) equals: 65535 @ (limit // 65535).
+	self should: [ terminal resizeColumns: 1000 rows: 1000 cellWidth: 8 cellHeight: 16 ] raise: GhosttyVTError.
+	self assert: terminal columns equals: 20
+]
+
+{ #category : 'tests' }
+GhosttyVTTerminalTest >> testLongRepeatIsFedWhole [
+	"In many calls of the plugin, some of which feed no byte."
+
+	self show: '\e[?69h\e[1;20sa\e[65535b\e[2;1Hend'.
+	self assert: (terminal lineAt: 1) equals: 'end' , (String new: 17 withAll: $a)
 ]
 
 { #category : 'tests' }
@@ -162,4 +208,13 @@ GhosttyVTTerminalTest >> testTitleBellAndHold [
 	self assert: terminal isHeld.
 	self show: '\e[?2026l'.
 	self deny: terminal isHeld
+]
+
+{ #category : 'tests' }
+GhosttyVTTerminalTest >> testTitleThatIsNotUTF8 [
+	"The library ignores it."
+
+	terminal feed: #[ 27 93 50 59 97 255 98 7 ].
+	terminal updateFrame.
+	self assert: terminal title isEmpty
 ]
