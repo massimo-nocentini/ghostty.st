@@ -385,7 +385,7 @@ GhosttyVTMorph >> mouseWheel: anEvent [
 GhosttyVTMorph >> openInWindow [
 
 	| window |
-	window := SystemWindow labelled: 'Terminal'.
+	window := SystemWindow labelled: 'ghostty'.
 	window addMorph: self fullFrame: LayoutFrame identity.
 	window announcer when: WindowClosed do: [ :announcement | self close ] for: self.
 	window announcer when: WindowActivated do: [ :announcement | self takeFocusLater ] for: self.
@@ -543,7 +543,7 @@ GhosttyVTMorph >> showEffectsOf: terminal [
 		self flash ].
 	(ended or: [ session isRunning ]) ifFalse: [
 		ended := true.
-		self showTitle: 'Terminal (ended' , (session pty signal
+		self showTitle: 'ghostty (ended' , (session pty signal
 				 ifNil: [ ', status ' , session pty exitStatus printString ]
 				 ifNotNil: [ :number | ', signal ' , number printString ]) , ')' ]
 ]
@@ -551,7 +551,7 @@ GhosttyVTMorph >> showEffectsOf: terminal [
 { #category : 'stepping' }
 GhosttyVTMorph >> showTitle: aString [
 
-	self window ifNotNil: [ :window | window setLabel: (aString ifEmpty: [ 'Terminal' ]) ]
+	self window ifNotNil: [ :window | window setLabel: (aString ifEmpty: [ 'ghostty' ]) ]
 ]
 
 { #category : 'stepping' }

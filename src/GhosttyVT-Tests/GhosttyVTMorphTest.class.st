@@ -538,3 +538,12 @@ GhosttyVTMorphTest >> waitUntilPainted [
 				isSame := other picture bits = morph painter picture bits ] ].
 		isSame ] ] ensure: [ other release ]
 ]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testWindowTitle [
+
+	self openEcho.
+	self assert: morph window label equals: 'ghostty'.
+	self inTheWorld: [ morph showTitle: 'vim'. self assert: morph window label equals: 'vim'. morph showTitle: '' ].
+	self assert: morph window label equals: 'ghostty'
+]
