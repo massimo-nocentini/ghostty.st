@@ -495,6 +495,25 @@ GhosttyVTMorphTest >> testStuckPaintingStopsNoOther [
 	1 to: 3 do: [ :i | self typeAndSee: 'after ' , i printString ]
 ]
 
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testWindowTitleAtTheEnd [
+
+	self openEcho.
+	self inTheWorld: [ morph session send: #[ 4 ]. "Ctrl-D: the shell ends" ].
+	self waitFor: [ morph window label = 'ghostty (ended, status 0)' ]
+]
+
+{ #category : 'tests' }
+GhosttyVTMorphTest >> testWindowTitleOfAStoppedSession [
+	"The user interrupt ends the process of the session, not the program."
+
+	self openEcho.
+	(morph session instVarNamed: 'process') terminate.
+	self inTheWorld: [ morph refresh ].
+	self assert: morph window label equals: 'ghostty (stopped)'.
+	self deny: morph session pty checkExit
+]
+
 { #category : 'private' }
 GhosttyVTMorphTest >> typeAndSee: aString [
 	"See it in the image's copy of the screen, which only a refresh changes."

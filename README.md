@@ -21,8 +21,9 @@ GhosttyVTMorph open.                                "$SHELL"
 GhosttyVTMorph openOn: #( '/usr/bin/htop' ).        "a program and its arguments"
 ```
 
-or, in the world menu, Tools > Terminal (Ghostty). Shift-PageUp and Shift-PageDown scroll back, Ctrl-Shift-V pastes;
-every other key goes to the program.
+or, in the world menu, Library > Terminal (Ghostty). Shift-PageUp and Shift-PageDown scroll back, Ctrl-Shift-V pastes, and
+Alt-., Ctrl-. and Cmd-. are Pharo's user interrupt (for the Alt-. of bash type Esc, then a dot); every other key goes to the
+program.
 
 Without the widget, `GhosttyVTTerminal` is a terminal to feed bytes to, and `GhosttyVTSession` a program running in one.
 What goes wrong is a `GhosttyVTError`: a program that cannot be started, with the reason, or `GhosttyVTUnavailable` when
@@ -89,7 +90,13 @@ that does not answer.
 - In a large world Pharo itself needs long to show anything: 40 to 60 ms from a key to its letter at 1920 x 1200 on the private
   X server while a terminal of 200 x 60 is flooded, and over 100 ms at 2560 x 1440 (`SIZE` in `scripts/x11/flood-window.sh`).
 - A terminal has 131072 cells at most: in a window that is larger some rows stay empty.
-- A session that is dropped without `close` lives until the VM ends.
+- A session that is dropped without `close` lives until the VM ends. When the VM ends its programs are hung up (SIGHUP), and
+  one that ignores that goes on without a terminal. Closing the window kills such a program after 2 seconds, if the VM still
+  runs then.
+- While a program floods a terminal, other input and output of the image is slower: a round trip over a socket within the
+  image took 6.5 ms instead of 0.06 ms beside `yes`, and 32 MB took 70 ms instead of 30. Nothing is lost.
+- AltGr is read when the image handles the key, not from the key itself: released within some milliseconds, or while the
+  image is busy, it gives Esc and the plain key instead of the character.
 - Each running program takes one of the VM's external semaphores, 256 by default (`Smalltalk vm maxExternalSemaphores:`).
 - A user interrupt that finds the user interface process while it draws can freeze Pharo 15, also without any terminal: its
   `OSSDL2FormRenderer>>updateAreas:immediate:` holds a lock then, which the next user interface process waits for.

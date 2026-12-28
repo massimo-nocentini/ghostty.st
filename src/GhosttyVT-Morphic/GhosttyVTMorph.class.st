@@ -4,7 +4,7 @@ A terminal in the Pharo world. Try
 	GhosttyVTMorph open
 	GhosttyVTMorph openOn: #( '/usr/bin/vim' )
 
-Keys go to the program, with these exceptions: Shift-PageUp and Shift-PageDown scroll back, and Ctrl-Shift-V pastes.
+Keys go to the program, with these exceptions: Shift-PageUp and Shift-PageDown scroll back, Ctrl-Shift-V pastes, and Alt-., Ctrl-. and Cmd-. are Pharo's user interrupt.
 The size in columns and rows follows the size of the window.
 
 Output is painted in the user interface process, by one terminal after the other: after painting, all of them leave that process alone for as long as it took (#paintSoon:). A large screen is painted in several such turns. A terminal whose painting is stuck in a debugger does not hold up the others.
@@ -281,6 +281,17 @@ GhosttyVTMorph >> handlesTextInputEvent: anEvent [
 	^ true
 ]
 
+{ #category : 'stepping' }
+GhosttyVTMorph >> howItEnded [
+	"After the user interrupt only the process of the session has ended: the program lives until the window is closed."
+
+	session pty checkExit ifFalse: [ ^ 'stopped' ].
+	session pty signal ifNotNil: [ :number | ^ 'ended, signal ' , number printString ].
+	^ session pty exitStatus
+		  ifNil: [ 'ended' ]
+		  ifNotNil: [ :status | 'ended, status ' , status printString ]
+]
+
 { #category : 'initialization' }
 GhosttyVTMorph >> initialize [
 
@@ -543,9 +554,7 @@ GhosttyVTMorph >> showEffectsOf: terminal [
 		self flash ].
 	(ended or: [ session isRunning ]) ifFalse: [
 		ended := true.
-		self showTitle: 'ghostty (ended' , (session pty signal
-				 ifNil: [ ', status ' , session pty exitStatus printString ]
-				 ifNotNil: [ :number | ', signal ' , number printString ]) , ')' ]
+		self showTitle: 'ghostty (' , self howItEnded , ')' ]
 ]
 
 { #category : 'stepping' }
