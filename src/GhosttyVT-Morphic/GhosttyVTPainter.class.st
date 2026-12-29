@@ -39,8 +39,9 @@ GhosttyVTPainter class >> cellsAtOnce [
 
 { #category : 'accessing' }
 GhosttyVTPainter class >> defaultFontName [
+	"One that the system has."
 
-	^ 'DejaVu Sans Mono'
+	^ OSPlatform current isMacOS ifTrue: [ 'Menlo' ] ifFalse: [ 'DejaVu Sans Mono' ]
 ]
 
 { #category : 'instance creation' }

@@ -13,9 +13,16 @@ Class {
 
 { #category : 'private' }
 GhosttyVTSessionTest >> commandOf: pid [
-	"Empty when there is no such process."
+	"Empty when there is no such process. Without /proc, as on macOS, ps knows."
 
-	^ [ ('/proc/' , pid , '/comm') asFileReference contents trimBoth ] on: FileException do: [ '' ]
+	| ps |
+	'/proc/self/comm' asFileReference exists ifTrue: [
+		^ [ ('/proc/' , pid asString , '/comm') asFileReference contents trimBoth ] on: FileException do: [ '' ] ].
+	ps := GhosttyVTSession run: { '/bin/ps'. '-o'. 'comm='. '-p'. pid asString } columns: 80 rows: 24.
+	^ [
+	  self waitFor: [ ps isRunning not ].
+	  ps updateFrame.
+	  ((ps terminal lineAt: 0) trimBoth splitOn: $/) last ] ensure: [ ps close ]
 ]
 
 { #category : 'private' }
@@ -67,11 +74,11 @@ GhosttyVTSessionTest >> testCloseHangsUpAndReaps [
 	self start: #( '/bin/sleep' '100' ).
 	pid := session pty pid.
 	"closing before the child has opened its terminal ends it with status 127"
-	self waitFor: [ ('/proc/' , pid printString , '/cmdline') asFileReference contents beginsWith: '/bin/sleep' ].
+	self waitFor: [ (self commandOf: pid) = 'sleep' ].
 	session close.
 	self waitFor: [ session pty checkExit ].
 	self assert: session pty signal equals: 1.
-	self deny: ('/proc' asFileReference / pid printString) exists.
+	self assertEmpty: (self commandOf: pid).
 	session := nil
 ]
 
@@ -325,9 +332,10 @@ GhosttyVTSessionTest >> testMissingPluginIsAnError [
 
 { #category : 'tests' }
 GhosttyVTSessionTest >> testNothingOfTheVMIsInherited [
-	"Neither its descriptors nor its ignored signals: with SIGINT ignored, Ctrl-C would do nothing."
+	"Neither its descriptors nor its ignored signals: with SIGINT ignored, Ctrl-C would do nothing. (Without /proc only the plugin's own tests look.)"
 
 	| proc status |
+	'/proc/self/status' asFileReference exists ifFalse: [ ^ self skip ].
 	self start: #( '/bin/sleep' '100' ).
 	proc := '/proc/' , session pty pid printString.
 	self waitFor: [ (proc , '/cmdline') asFileReference contents beginsWith: '/bin/sleep' ].

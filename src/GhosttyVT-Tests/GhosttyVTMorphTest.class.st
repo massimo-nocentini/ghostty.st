@@ -103,7 +103,7 @@ GhosttyVTMorphTest >> openLarge [
 		morph instVarNamed: 'painter' put: (GhosttyVTOneCallPainter fontName: GhosttyVTPainter defaultFontName size: 14).
 		morph openInWindow.
 		morph stopStepping.
-		morph window extent: 3300 @ 1800 ].
+		morph window extent: (morph painter cellWidth * 410) @ (morph painter cellHeight * 110) ].
 	self waitFor: [ morph session terminal columns > 390 ]. "the window gives its panes their size later"
 	morph session type: String cr.
 	self waitFor: [ (morph session terminal lineAt: 90) trimBoth isNotEmpty ]

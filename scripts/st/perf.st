@@ -1,7 +1,7 @@
 "Speed, and a stress run: the JIT, the garbage collector and the plugin together."
 | out t p text ms n s start sessions paintAll world |
 out := Stdio stdout.
-t := GhosttyVTTerminal columns: 120 rows: 40. p := GhosttyVTPainter fontName: 'DejaVu Sans Mono' size: 14.
+t := GhosttyVTTerminal columns: 120 rows: 40. p := GhosttyVTPainter fontName: GhosttyVTPainter defaultFontName size: 14.
 paintAll := [ p paint: t focused: true all: true. [ p hasRowsLeft ] whileTrue: [ p paint: t focused: true all: false ] ].
 world := (Form extent: 1280 @ 900 depth: 32) getCanvas.
 text := String streamContents: [ :st | 1 to: 40 do: [ :y | 1 to: 12 do: [ :x | st << Character escape asString << '[' << (30 + (x + y \\ 8)) printString << 'm' << 'word' << (x * y \\ 1000) printString << ' ' ]. y < 40 ifTrue: [ st crlf ] ] ].
