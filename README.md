@@ -4,7 +4,7 @@ A terminal in the Pharo world: [libghostty-vt](https://github.com/ghostty-org/gh
 output of the program, cairo draws the letters, and a Morphic widget takes the keys and the mouse.
 
 For Pharo 15 on a VM with the **GhosttyPlugin**, which holds libghostty-vt, starts the programs, moves the bytes and paints
-the rows (`docs/Ghostty.md` of `massimo-nocentini/pharo-vm`). Nothing here calls a library by FFI. Tested on Linux x86_64.
+the rows (`docs/Ghostty.md` of `massimo-nocentini/pharo-vm`). Nothing here calls a library by FFI. Tested on Linux, and on macOS with Apple silicon.
 
 ```
 program <- PTY <-> GhosttyPlugin (libghostty-vt) <- GhosttyVTSession: pump, wait for the semaphore
@@ -81,7 +81,7 @@ that does not answer.
 ## Known limits
 
 - No selection or copy with the mouse, no images, no blinking cursor.
-- One font (DejaVu Sans Mono) without fallback: it has no CJK characters. The plugin holds 64 fonts, one for each family and size.
+- One font (DejaVu Sans Mono, on macOS Menlo) without fallback: it has no CJK characters. The plugin holds 64 fonts, one for each family and size.
 - A row is painted at once. With hundreds of letters that were never shown before it can take up to 0.1 s, one time.
 - The picture of a window is a Form, 2.8 MB for 120 x 40 cells and 8.1 MB for 200 x 60. Pharo stops to collect all its
   garbage, 0.2 s for this image, when it has allocated some 40 MB of such objects. So a window that is closed, or outgrows
@@ -100,7 +100,8 @@ that does not answer.
 - Each running program takes one of the VM's external semaphores, 256 by default (`Smalltalk vm maxExternalSemaphores:`).
 - A user interrupt that finds the user interface process while it draws can freeze Pharo 15, also without any terminal: its
   `OSSDL2FormRenderer>>updateAreas:immediate:` holds a lock then, which the next user interface process waits for.
-- Linux only for now. The VM's plugin also compiles for macOS, untried.
+- Linux and macOS. On macOS the tests pass on Apple silicon, but nobody has worked with a window there yet: what the
+  Option keys do, for one, is not tried.
 
 ## License
 
