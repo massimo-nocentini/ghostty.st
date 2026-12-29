@@ -95,10 +95,12 @@ GhosttyVTMorphTest >> openEcho [
 
 { #category : 'private' }
 GhosttyVTMorphTest >> openLarge [
-	"In a window, without its steps, and with more cells than are painted in one turn. The program lives longer than a test waits: its end asks for a refresh, too."
+	"In a window, without its steps, and never painted in one turn. The program lives longer than a test waits: its end asks for a refresh, too."
 
 	self run: 'read x; bash -c ''for i in {1..40000}; do printf "\033[38;5;%dmx" $((i&255)); done''; read x; printf "\033[Hend"; sleep 20'.
 	self inTheWorld: [
+		morph releasePainter.
+		morph instVarNamed: 'painter' put: (GhosttyVTOneCallPainter fontName: GhosttyVTPainter defaultFontName size: 14).
 		morph openInWindow.
 		morph stopStepping.
 		morph window extent: 3300 @ 1800 ].

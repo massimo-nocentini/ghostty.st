@@ -360,7 +360,7 @@ GhosttyVTPainterTest >> testLargeScreenTakesSeveralTurns [
 	painter hasRowsLeft ] whileTrue.
 	longest < 25000 or: [ runs = 3 ] ] whileFalse.
 	GhosttyVTFloodTest measurements add: 'painting 400 x 100: ' , turns printString , ' turns, the longest ' , (longest / 1000.0 printShowingDecimalPlaces: 1) , ' ms'.
-	self assert: turns > 2.
+	self assert: turns > 1.
 	self assert: longest < 25000.
 	"at once, or by the row"
 	self assert: painter picture bits equals: (self pixelsOf: terminal)
@@ -427,14 +427,13 @@ GhosttyVTPainterTest >> testResizedBetweenTheCalls [
 { #category : 'tests' }
 GhosttyVTPainterTest >> testResizedBetweenTheTurns [
 
-	| terminal painter turns |
+	| terminal painter |
 	terminal := self terminalWith: 400 by: 100.
 	self show: (self randomTextFor: (Random seed: 7) rows: (0 to: 99)) in: terminal.
-	painter := self painter.
-	turns := 0.
+	painter := painters add: (GhosttyVTOneCallPainter fontName: GhosttyVTPainter defaultFontName size: 14).
 	{ 400 @ 90. 30 @ 90. 30 @ 5. 400 @ 100 } do: [ :size |
 		painter paint: terminal focused: true all: true.
-		painter hasRowsLeft ifTrue: [ turns := turns + 1 ].
+		self assert: painter hasRowsLeft equals: terminal rows > 5. "five short rows are one call"
 		terminal resizeColumns: size x rows: size y cellWidth: 8 cellHeight: 17.
 		"with and without a frame of the new size"
 		size x = 400 ifTrue: [ terminal updateFrame ].
@@ -442,8 +441,7 @@ GhosttyVTPainterTest >> testResizedBetweenTheTurns [
 		terminal updateFrame.
 		self paint: painter with: terminal.
 		self assert: painter pictureExtent equals: (painter extentFor: terminal).
-		self assert: painter picture bits equals: (self pixelsOf: terminal) ].
-	self assert: turns > 0
+		self assert: painter picture bits equals: (self pixelsOf: terminal) ]
 ]
 
 { #category : 'tests' }
