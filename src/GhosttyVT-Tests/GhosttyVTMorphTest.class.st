@@ -86,7 +86,7 @@ GhosttyVTMorphTest >> openInWorldOfItsOwn [
 GhosttyVTMorphTest >> openEcho [
 	"In a window, without its steps: only what the session asks for is painted."
 
-	self run: 'while read x; do echo "<$x>"; done'.
+	self runShell: 'while read x; do echo "<$x>"; done'.
 	self currentWorld defer: [
 		morph openInWindow.
 		morph stopStepping ].
@@ -97,7 +97,7 @@ GhosttyVTMorphTest >> openEcho [
 GhosttyVTMorphTest >> openLarge [
 	"In a window, without its steps, and never painted in one turn. The program lives longer than a test waits: its end asks for a refresh, too."
 
-	self run: 'read x; bash -c ''for i in {1..40000}; do printf "\033[38;5;%dmx" $((i&255)); done''; read x; printf "\033[Hend"; sleep 20'.
+	self runShell: 'read x; bash -c ''for i in {1..40000}; do printf "\033[38;5;%dmx" $((i&255)); done''; read x; printf "\033[Hend"; sleep 20'.
 	self inTheWorld: [
 		morph releasePainter.
 		morph instVarNamed: 'painter' put: (GhosttyVTOneCallPainter fontName: GhosttyVTPainter defaultFontName size: 14).
@@ -119,7 +119,7 @@ GhosttyVTMorphTest >> refreshAsRequested [
 ]
 
 { #category : 'private' }
-GhosttyVTMorphTest >> run: aString [
+GhosttyVTMorphTest >> runShell: aString [
 
 	morph := GhosttyVTMorph run: { '/bin/sh'. '-c'. aString } columns: 40 rows: 10
 ]
@@ -145,7 +145,7 @@ GhosttyVTMorphTest >> tearDown [
 { #category : 'tests' }
 GhosttyVTMorphTest >> testBackgroundPixels [
 
-	self run: 'printf "\033[48;2;10;20;30m  \033[0m\033[38;2;255;0;0mM"; sleep 5'.
+	self runShell: 'printf "\033[48;2;10;20;30m  \033[0m\033[38;2;255;0;0mM"; sleep 5'.
 	self waitForText: 'M'.
 	self assert: (self colorsInCellColumn: 0 row: 0) asSet asArray equals: #( 16r0A141E ).
 	"the letter: pure red somewhere, antialiased edges, no green"
@@ -158,7 +158,7 @@ GhosttyVTMorphTest >> testClosedWhileItIsPainted [
 	"By another process. The painter goes when the painting ends, not under it."
 
 	| painter closed |
-	self run: 'sleep 5'.
+	self runShell: 'sleep 5'.
 	morph releasePainter.
 	painter := GhosttyVTInterruptedPainter interruption: [ :call |
 		           morph close.
@@ -175,7 +175,7 @@ GhosttyVTMorphTest >> testClosedWhileItIsPainted [
 GhosttyVTMorphTest >> testClosedMorphStillDraws [
 
 	| form |
-	self run: 'sleep 5'.
+	self runShell: 'sleep 5'.
 	morph close.
 	form := Form extent: 100 @ 100 depth: 32.
 	morph fullDrawOn: form getCanvas.
@@ -187,7 +187,7 @@ GhosttyVTMorphTest >> testClosedMorphStillDraws [
 GhosttyVTMorphTest >> testControlKeyIsSentAndItsTextIsNot [
 
 	| event |
-	self run: 'trap "echo INT" INT; echo up; while :; do sleep 0.1; done'.
+	self runShell: 'trap "echo INT" INT; echo up; while :; do sleep 0.1; done'.
 	self waitForText: 'up'.
 	event := self key: 6 value: 99 buttons: UserInputEvent ctrlKeyMask.
 	self assert: event wasHandled.
@@ -199,7 +199,7 @@ GhosttyVTMorphTest >> testControlKeyIsSentAndItsTextIsNot [
 GhosttyVTMorphTest >> testCursorBesideTheGrid [
 	"In 132 columns, of which the window shows 40."
 
-	self run: 'printf "\033[?40h\033[?3h\033[10;100Hx"; read x; printf "\033[10;3H"; sleep 5'.
+	self runShell: 'printf "\033[?40h\033[?3h\033[10;100Hx"; read x; printf "\033[10;3H"; sleep 5'.
 	self waitFor: [ morph refresh. morph session terminal cursorColumn = 100 ].
 	self deny: morph session terminal isCursorVisible.
 	morph keyboardFocusChange: true.
@@ -212,7 +212,7 @@ GhosttyVTMorphTest >> testCursorBesideTheGrid [
 { #category : 'tests' }
 GhosttyVTMorphTest >> testCursorLeavesNoTrace [
 
-	self run: 'printf "ab\033[1;1H"; read x; printf "\033[5;5H"; sleep 5'.
+	self runShell: 'printf "ab\033[1;1H"; read x; printf "\033[5;5H"; sleep 5'.
 	self waitForText: 'ab'.
 	morph keyboardFocusChange: true.
 	morph refresh.
@@ -243,7 +243,7 @@ GhosttyVTMorphTest >> testClosedBetweenTheTurns [
 GhosttyVTMorphTest >> testDrawingRests [
 	"To show a picture takes as long as to paint it."
 
-	self run: 'sleep 5'.
+	self runShell: 'sleep 5'.
 	self inTheWorld: [
 		| form start |
 		form := Form extent: 400 @ 200 depth: 32.
@@ -258,7 +258,7 @@ GhosttyVTMorphTest >> testEachChangeIsShown [
 	"In the world, and not only in the painter's form."
 
 	| check next cell |
-	self run: 'read x; printf "one\r\ntwo"; read x; printf "\033]11;#203040\a"; read x; printf "\033]10;#80ff80\a\033[?5h"; read x; printf "\033[?5l\033]110\a\033]111\a"; read x; printf "\033[44m\033[2J"; sleep 5'.
+	self runShell: 'read x; printf "one\r\ntwo"; read x; printf "\033]11;#203040\a"; read x; printf "\033]10;#80ff80\a\033[?5h"; read x; printf "\033[?5l\033]110\a\033]111\a"; read x; printf "\033[44m\033[2J"; sleep 5'.
 	cell := morph painter cellWidth @ morph painter cellHeight.
 	self inTheWorld: [
 		check := self openInWorldOfItsOwn.
@@ -292,7 +292,7 @@ GhosttyVTMorphTest >> testEachChangeIsShown [
 { #category : 'tests' }
 GhosttyVTMorphTest >> testExtentResizesTheProgram [
 
-	self run: 'echo up; read x; stty size; sleep 5'.
+	self runShell: 'echo up; read x; stty size; sleep 5'.
 	self waitForText: 'up'.
 	morph extent: morph painter cellWidth * 50 + 3 @ (morph painter cellHeight * 12 + 5).
 	morph session type: String cr.
@@ -315,7 +315,7 @@ GhosttyVTMorphTest >> testHugeWindow [
 	"Larger than the largest terminal: some rows stay empty."
 
 	| painter |
-	self run: 'echo up; read x; stty size; sleep 5'.
+	self runShell: 'echo up; read x; stty size; sleep 5'.
 	self waitForText: 'up'.
 	painter := morph painter.
 	morph extent: painter cellWidth * 1000 @ (painter cellHeight * 1000).
@@ -418,7 +418,7 @@ GhosttyVTMorphTest >> testPaintingRests [
 	"All terminals wait after painting, and none is forgotten."
 
 	| other shown |
-	self run: 'read x; echo first; sleep 5'.
+	self runShell: 'read x; echo first; sleep 5'.
 	other := GhosttyVTMorph run: #( '/bin/sh' '-c' 'read x; echo second; sleep 5' ) columns: 40 rows: 10.
 	[
 	"only now, because a new widget paints what is there already"
@@ -437,7 +437,7 @@ GhosttyVTMorphTest >> testPaintingRests [
 GhosttyVTMorphTest >> testPlainKeyWaitsForItsText [
 
 	| event |
-	self run: 'cat'.
+	self runShell: 'cat'.
 	event := self key: 4 value: 97 buttons: 0.
 	self assert: event wasHandled.
 	self deny: event supressNextKeyPress == true.
@@ -471,7 +471,7 @@ GhosttyVTMorphTest >> testResizedDuringAPicture [
 GhosttyVTMorphTest >> testStoppedPaintingIsShown [
 	"The user interrupt finds the process after some rows were painted, and the program prints nothing more."
 
-	self run: 'sleep 5'.
+	self runShell: 'sleep 5'.
 	self inTheWorld: [
 		| check process |
 		check := self openInWorldOfItsOwn.
